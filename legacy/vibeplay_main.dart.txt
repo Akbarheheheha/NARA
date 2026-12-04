@@ -1,0 +1,1000 @@
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:audioplayers/audioplayers.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'demo_wav.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const VibePlayApp());
+}
+
+class VibePlayApp extends StatelessWidget {
+  const VibePlayApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'VibePlay Musik',
+      debugShowCheckedModeBanner: false,
+      themeMode: ThemeMode.dark,
+      darkTheme: ThemeData(
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: const Color(0xFF09090B),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF10B981),
+          brightness: Brightness.dark,
+          primary: const Color(0xFF10B981),
+          secondary: const Color(0xFF06B6D4),
+          surface: const Color(0xFF18181B),
+        ),
+        useMaterial3: true,
+      ),
+      home: const MusicPlayerHome(),
+    );
+  }
+}
+
+enum RepeatMode { off, all, one }
+
+class SongTrack {
+  final String id;
+  final String title;
+  final String artist;
+  final String? filePath;
+  final Uint8List? demoBytes;
+  final bool isDemo;
+  final List<Color> gradientColors;
+
+  const SongTrack({
+    required this.id,
+    required this.title,
+    required this.artist,
+    this.filePath,
+    this.demoBytes,
+    this.isDemo = false,
+    required this.gradientColors,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'artist': artist,
+        'filePath': filePath,
+      };
+}
+
+class MusicPlayerHome extends StatefulWidget {
+  const MusicPlayerHome({super.key});
+
+  @override
+  State<MusicPlayerHome> createState() => _MusicPlayerHomeState();
+}
+
+class _MusicPlayerHomeState extends State<MusicPlayerHome>
+    with SingleTickerProviderStateMixin {
+  final AudioPlayer _audioPlayer = AudioPlayer();
+  late final AnimationController _vinylController;
+
+  List<SongTrack> _tracks = [];
+  Set<String> _favorites = {'demo-1'};
+  String? _currentTrackId;
+  bool _isPlaying = false;
+  bool _isShuffle = false;
+  RepeatMode _repeatMode = RepeatMode.all;
+
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+  int _selectedTabIndex = 0; // 0: Semua, 1: Favorit, 2: File Lokal
+  String _searchQuery = '';
+
+  static const List<List<Color>> _palettes = [
+    [Color(0xFF10B981), Color(0xFF0F766E)],
+    [Color(0xFF6366F1), Color(0xFF7E22CE)],
+    [Color(0xFFF59E0B), Color(0xFFE11D48)],
+    [Color(0xFF06B6D4), Color(0xFF2563EB)],
+    [Color(0xFFEC4899), Color(0xFF8B5CF6)],
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _vinylController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 10),
+    );
+
+    _initDemoTracks();
+    _loadSavedData();
+    _setupAudioListeners();
+  }
+
+  void _initDemoTracks() {
+    final demo1 = generateDemoWav(
+      tempo: 100,
+      style: 'warm',
+      notes: [
+        {'freq': 261.63, 'beats': 1},
+        {'freq': 329.63, 'beats': 1},
+        {'freq': 392.00, 'beats': 1},
+        {'freq': 493.88, 'beats': 1},
+        {'freq': 523.25, 'beats': 1.5},
+        {'freq': 493.88, 'beats': 0.5},
+        {'freq': 392.00, 'beats': 2},
+        {'freq': 220.00, 'beats': 1},
+        {'freq': 261.63, 'beats': 1},
+        {'freq': 329.63, 'beats': 1},
+        {'freq': 392.00, 'beats': 1},
+        {'freq': 440.00, 'beats': 2},
+        {'freq': 329.63, 'beats': 2},
+      ],
+    );
+
+    final demo2 = generateDemoWav(
+      tempo: 108,
+      style: 'chill',
+      notes: [
+        {'freq': 293.66, 'beats': 1},
+        {'freq': 349.23, 'beats': 1},
+        {'freq': 440.00, 'beats': 1.5},
+        {'freq': 523.25, 'beats': 0.5},
+        {'freq': 440.00, 'beats': 1},
+        {'freq': 349.23, 'beats': 1},
+        {'freq': 293.66, 'beats': 2},
+        {'freq': 261.63, 'beats': 1},
+        {'freq': 329.63, 'beats': 1},
+        {'freq': 392.00, 'beats': 2},
+        {'freq': 293.66, 'beats': 2},
+      ],
+    );
+
+    final demo3 = generateDemoWav(
+      tempo: 116,
+      style: 'bright',
+      notes: [
+        {'freq': 329.63, 'beats': 0.75},
+        {'freq': 392.00, 'beats': 0.75},
+        {'freq': 493.88, 'beats': 0.5},
+        {'freq': 587.33, 'beats': 1},
+        {'freq': 493.88, 'beats': 1},
+        {'freq': 392.00, 'beats': 1},
+        {'freq': 329.63, 'beats': 1},
+        {'freq': 293.66, 'beats': 2},
+      ],
+    );
+
+    _tracks = [
+      SongTrack(
+        id: 'demo-1',
+        title: 'Midnight Lo-Fi Breeze (Demo)',
+        artist: 'VibePlay Synth',
+        demoBytes: demo1,
+        isDemo: true,
+        gradientColors: _palettes[0],
+      ),
+      SongTrack(
+        id: 'demo-2',
+        title: 'Jakarta Sunset Drive (Demo)',
+        artist: 'VibePlay Synth',
+        demoBytes: demo2,
+        isDemo: true,
+        gradientColors: _palettes[1],
+      ),
+      SongTrack(
+        id: 'demo-3',
+        title: 'Neon Horizon Beats (Demo)',
+        artist: 'VibePlay Synth',
+        demoBytes: demo3,
+        isDemo: true,
+        gradientColors: _palettes[2],
+      ),
+    ];
+    _currentTrackId = 'demo-1';
+  }
+
+  Future<void> _loadSavedData() async {
+    final prefs = await SharedPreferences.getInstance();
+    final favList = prefs.getStringList('vibeplay_favs');
+    final savedTracksJson = prefs.getStringList('vibeplay_local_tracks');
+
+    setState(() {
+      if (favList != null) {
+        _favorites = favList.toSet();
+      }
+      if (savedTracksJson != null) {
+        int idx = 0;
+        final loadedLocal = <SongTrack>[];
+        for (final item in savedTracksJson) {
+          try {
+            final map = jsonDecode(item) as Map<String, dynamic>;
+            if (map['filePath'] != null) {
+              loadedLocal.add(
+                SongTrack(
+                  id: map['id'] as String,
+                  title: map['title'] as String,
+                  artist: map['artist'] as String,
+                  filePath: map['filePath'] as String,
+                  isDemo: false,
+                  gradientColors: _palettes[idx % _palettes.length],
+                ),
+              );
+              idx++;
+            }
+          } catch (_) {}
+        }
+        if (loadedLocal.isNotEmpty) {
+          _tracks = [...loadedLocal, ..._tracks];
+          _currentTrackId = _tracks.first.id;
+        }
+      }
+    });
+  }
+
+  Future<void> _saveLocalTracks() async {
+    final prefs = await SharedPreferences.getInstance();
+    final localJson = _tracks
+        .where((t) => !t.isDemo && t.filePath != null)
+        .map((t) => jsonEncode(t.toJson()))
+        .toList();
+    await prefs.setStringList('vibeplay_local_tracks', localJson);
+  }
+
+  Future<void> _saveFavorites() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('vibeplay_favs', _favorites.toList());
+  }
+
+  void _setupAudioListeners() {
+    _audioPlayer.onPositionChanged.listen((pos) {
+      if (mounted) {
+        setState(() => _position = pos);
+      }
+    });
+
+    _audioPlayer.onDurationChanged.listen((dur) {
+      if (mounted) {
+        setState(() => _duration = dur);
+      }
+    });
+
+    _audioPlayer.onPlayerStateChanged.listen((state) {
+      if (mounted) {
+        final playing = state == PlayerState.playing;
+        setState(() => _isPlaying = playing);
+        if (playing) {
+          _vinylController.repeat();
+        } else {
+          _vinylController.stop();
+        }
+      }
+    });
+
+    _audioPlayer.onPlayerComplete.listen((_) {
+      _onTrackCompleted();
+    });
+  }
+
+  SongTrack? get _currentTrack {
+    if (_tracks.isEmpty) return null;
+    try {
+      return _tracks.firstWhere((t) => t.id == _currentTrackId);
+    } catch (_) {
+      return _tracks.first;
+    }
+  }
+
+  List<SongTrack> get _filteredTracks {
+    return _tracks.where((t) {
+      if (_selectedTabIndex == 1 && !_favorites.contains(t.id)) return false;
+      if (_selectedTabIndex == 2 && t.isDemo) return false;
+      if (_searchQuery.trim().isNotEmpty) {
+        final q = _searchQuery.toLowerCase();
+        return t.title.toLowerCase().contains(q) ||
+            t.artist.toLowerCase().contains(q);
+      }
+      return true;
+    }).toList();
+  }
+
+  Future<void> _playTrack(SongTrack track) async {
+    setState(() {
+      _currentTrackId = track.id;
+      _position = Duration.zero;
+    });
+
+    await _audioPlayer.stop();
+    if (track.isDemo && track.demoBytes != null) {
+      await _audioPlayer.play(BytesSource(track.demoBytes!));
+    } else if (track.filePath != null) {
+      await _audioPlayer.play(DeviceFileSource(track.filePath!));
+    }
+  }
+
+  Future<void> _togglePlayPause() async {
+    final current = _currentTrack;
+    if (current == null) return;
+
+    if (_isPlaying) {
+      await _audioPlayer.pause();
+    } else {
+      if (_position == Duration.zero && _duration == Duration.zero) {
+        await _playTrack(current);
+      } else {
+        await _audioPlayer.resume();
+      }
+    }
+  }
+
+  Future<void> _playNext() async {
+    if (_tracks.isEmpty) return;
+    final current = _currentTrack;
+
+    if (_isShuffle && _tracks.length > 1) {
+      final others = _tracks.where((t) => t.id != current?.id).toList();
+      final next = others[math.Random().nextInt(others.length)];
+      await _playTrack(next);
+      return;
+    }
+
+    final idx = _tracks.indexWhere((t) => t.id == current?.id);
+    final nextIdx = (idx + 1) % _tracks.length;
+    await _playTrack(_tracks[nextIdx]);
+  }
+
+  Future<void> _playPrev() async {
+    if (_tracks.isEmpty) return;
+    if (_position.inSeconds > 3) {
+      await _audioPlayer.seek(Duration.zero);
+      return;
+    }
+    final current = _currentTrack;
+    final idx = _tracks.indexWhere((t) => t.id == current?.id);
+    final prevIdx = (idx - 1 + _tracks.length) % _tracks.length;
+    await _playTrack(_tracks[prevIdx]);
+  }
+
+  Future<void> _onTrackCompleted() async {
+    final current = _currentTrack;
+    if (current == null) return;
+
+    if (_repeatMode == RepeatMode.one) {
+      await _playTrack(current);
+      return;
+    }
+
+    final idx = _tracks.indexWhere((t) => t.id == current.id);
+    final isLast = idx == _tracks.length - 1;
+
+    if (_repeatMode == RepeatMode.off && isLast && !_isShuffle) {
+      setState(() {
+        _isPlaying = false;
+        _position = Duration.zero;
+      });
+      return;
+    }
+
+    await _playNext();
+  }
+
+  Future<void> _pickAudioFiles() async {
+    final files = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'],
+    );
+
+    if (files.isEmpty) return;
+
+    final added = <SongTrack>[];
+    int colorIndex = _tracks.length;
+
+    for (final file in files) {
+      if (file.path == null) continue;
+      final rawName = file.name.replaceAll(RegExp(r'\.[^/.]+$'), '');
+      String artist = 'Lagu Lokal';
+      String title = rawName;
+
+      if (rawName.contains(' - ')) {
+        final parts = rawName.split(' - ');
+        artist = parts.first.trim();
+        title = parts.sublist(1).join(' - ').trim();
+      }
+
+      added.add(
+        SongTrack(
+          id: 'local-${DateTime.now().millisecondsSinceEpoch}-$colorIndex',
+          title: title,
+          artist: artist,
+          filePath: file.path,
+          isDemo: false,
+          gradientColors: _palettes[colorIndex % _palettes.length],
+        ),
+      );
+      colorIndex++;
+    }
+
+    if (added.isNotEmpty) {
+      setState(() {
+        _tracks = [...added, ..._tracks];
+      });
+      await _saveLocalTracks();
+      await _playTrack(added.first);
+    }
+  }
+
+  void _toggleFavorite(String id) {
+    setState(() {
+      if (_favorites.contains(id)) {
+        _favorites.remove(id);
+      } else {
+        _favorites.add(id);
+      }
+    });
+    _saveFavorites();
+  }
+
+  void _removeTrack(SongTrack track) {
+    setState(() {
+      _tracks.removeWhere((t) => t.id == track.id);
+      if (_currentTrackId == track.id) {
+        _audioPlayer.stop();
+        _currentTrackId = _tracks.isNotEmpty ? _tracks.first.id : null;
+      }
+    });
+    _saveLocalTracks();
+  }
+
+  void _cycleRepeatMode() {
+    setState(() {
+      if (_repeatMode == RepeatMode.off) {
+        _repeatMode = RepeatMode.all;
+      } else if (_repeatMode == RepeatMode.all) {
+        _repeatMode = RepeatMode.one;
+      } else {
+        _repeatMode = RepeatMode.off;
+      }
+    });
+  }
+
+  String _formatDuration(Duration d) {
+    final totalSeconds = d.inSeconds;
+    final mins = totalSeconds ~/ 60;
+    final secs = totalSeconds % 60;
+    return '$mins:${secs < 10 ? '0' : ''}$secs';
+  }
+
+  @override
+  void dispose() {
+    _vinylController.dispose();
+    _audioPlayer.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = _currentTrack;
+    final list = _filteredTracks;
+
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF09090B),
+        elevation: 0,
+        title: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF10B981), Color(0xFF06B6D4)],
+                ),
+              ),
+              child: const Icon(Icons.album, color: Colors.black, size: 22),
+            ),
+            const SizedBox(width: 10),
+            const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'VibePlay',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+                Text(
+                  'Pemutar Musik Lokal Android',
+                  style: TextStyle(fontSize: 11, color: Colors.white54),
+                ),
+              ],
+            ),
+          ],
+        ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilledButton.icon(
+              onPressed: _pickAudioFiles,
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF10B981),
+                foregroundColor: Colors.black,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              icon: const Icon(Icons.folder_open, size: 18),
+              label: const Text(
+                'Tambah MP3',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+              ),
+            ),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          // Top Spotlight Now Playing Card
+          _buildNowPlayingCard(current),
+
+          // Search Bar & Filter Chips
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Column(
+              children: [
+                TextField(
+                  onChanged: (val) => setState(() => _searchQuery = val),
+                  style: const TextStyle(fontSize: 13),
+                  decoration: InputDecoration(
+                    hintText: 'Cari judul lagu atau artis...',
+                    hintStyle: const TextStyle(color: Colors.white38),
+                    prefixIcon:
+                        const Icon(Icons.search, size: 20, color: Colors.white54),
+                    filled: true,
+                    fillColor: const Color(0xFF18181B),
+                    contentPadding: const EdgeInsets.symmetric(vertical: 0),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    _buildFilterChip(0, 'Semua (${_tracks.length})', Icons.queue_music),
+                    const SizedBox(width: 8),
+                    _buildFilterChip(
+                      1,
+                      'Favorit (${_tracks.where((t) => _favorites.contains(t.id)).length})',
+                      Icons.favorite,
+                    ),
+                    const SizedBox(width: 8),
+                    _buildFilterChip(
+                      2,
+                      'Lokal (${_tracks.where((t) => !t.isDemo).length})',
+                      Icons.phone_android,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          // Playlist Track List
+          Expanded(
+            child: list.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.music_off, size: 48, color: Colors.white24),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Belum ada lagu di daftar ini',
+                          style: TextStyle(color: Colors.white70, fontSize: 14),
+                        ),
+                        const SizedBox(height: 4),
+                        TextButton.icon(
+                          onPressed: _pickAudioFiles,
+                          icon: const Icon(Icons.add),
+                          label: const Text('Pilih file MP3 dari HP lu'),
+                        ),
+                      ],
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                    itemCount: list.length,
+                    itemBuilder: (context, index) {
+                      final track = list[index];
+                      final isSelected = current?.id == track.id;
+                      final isFav = _favorites.contains(track.id);
+
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        decoration: BoxDecoration(
+                          color: isSelected
+                              ? const Color(0xFF10B981).withValues(alpha: 0.14)
+                              : const Color(0xFF18181B),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: isSelected
+                                ? const Color(0xFF10B981).withValues(alpha: 0.5)
+                                : Colors.white10,
+                          ),
+                        ),
+                        child: ListTile(
+                          onTap: () {
+                            if (isSelected) {
+                              _togglePlayPause();
+                            } else {
+                              _playTrack(track);
+                            }
+                          },
+                          leading: Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(12),
+                              gradient: LinearGradient(
+                                colors: track.gradientColors,
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                              ),
+                            ),
+                            child: Icon(
+                              isSelected && _isPlaying
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded,
+                              color: Colors.white,
+                            ),
+                          ),
+                          title: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  track.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 14,
+                                    color: isSelected
+                                        ? const Color(0xFF34D399)
+                                        : Colors.white,
+                                  ),
+                                ),
+                              ),
+                              if (track.isDemo)
+                                Container(
+                                  margin: const EdgeInsets.only(left: 6),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white12,
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: const Text(
+                                    'Demo',
+                                    style: TextStyle(
+                                        fontSize: 10, color: Colors.white70),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          subtitle: Text(
+                            track.artist,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 12, color: Colors.white54),
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: Icon(
+                                  isFav ? Icons.favorite : Icons.favorite_border,
+                                  color: isFav
+                                      ? Colors.pinkAccent
+                                      : Colors.white38,
+                                  size: 20,
+                                ),
+                                onPressed: () => _toggleFavorite(track.id),
+                              ),
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  color: Colors.white38,
+                                  size: 20,
+                                ),
+                                onPressed: () => _removeTrack(track),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+
+          // Bottom Transport Player Controls
+          _buildBottomPlayerBar(current),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNowPlayingCard(SongTrack? current) {
+    final gradient = current?.gradientColors ??
+        [const Color(0xFF27272A), const Color(0xFF18181B)];
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(24),
+        gradient: LinearGradient(
+          colors: [
+            gradient[0].withValues(alpha: 0.25),
+            const Color(0xFF18181B),
+          ],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        border: Border.all(color: Colors.white10),
+      ),
+      child: Row(
+        children: [
+          // Rotating Vinyl Disc
+          RotationTransition(
+            turns: _vinylController,
+            child: Container(
+              width: 76,
+              height: 76,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: LinearGradient(colors: gradient),
+                boxShadow: [
+                  BoxShadow(
+                    color: gradient[0].withValues(alpha: 0.4),
+                    blurRadius: 16,
+                  ),
+                ],
+              ),
+              child: Center(
+                child: Container(
+                  width: 56,
+                  height: 56,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Color(0xFF09090B),
+                  ),
+                  child: Center(
+                    child: Container(
+                      width: 20,
+                      height: 20,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: LinearGradient(colors: gradient),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'SEDANG DIPUTAR',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 1.1,
+                    color: Color(0xFF10B981),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  current?.title ?? 'Pilih Lagu',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  current?.artist ?? 'Tambah file MP3 dari perangkat',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Colors.white60,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (current != null)
+            IconButton(
+              onPressed: () => _toggleFavorite(current.id),
+              icon: Icon(
+                _favorites.contains(current.id)
+                    ? Icons.favorite
+                    : Icons.favorite_border,
+                color: _favorites.contains(current.id)
+                    ? Colors.pinkAccent
+                    : Colors.white54,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFilterChip(int index, String label, IconData icon) {
+    final selected = _selectedTabIndex == index;
+    return Expanded(
+      child: InkWell(
+        onTap: () => setState(() => _selectedTabIndex = index),
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+          decoration: BoxDecoration(
+            color: selected ? const Color(0xFF10B981) : const Color(0xFF18181B),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 14,
+                color: selected ? Colors.black : Colors.white70,
+              ),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: selected ? Colors.black : Colors.white70,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBottomPlayerBar(SongTrack? current) {
+    final maxSeconds =
+        _duration.inMilliseconds > 0 ? _duration.inMilliseconds.toDouble() : 1.0;
+    final currentSeconds =
+        _position.inMilliseconds.toDouble().clamp(0.0, maxSeconds);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+      decoration: const BoxDecoration(
+        color: Color(0xFF121215),
+        border: Border(top: BorderSide(color: Colors.white10)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Seek Slider
+          Row(
+            children: [
+              Text(
+                _formatDuration(_position),
+                style: const TextStyle(fontSize: 11, color: Colors.white54),
+              ),
+              Expanded(
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3.5,
+                    thumbShape:
+                        const RoundSliderThumbShape(enabledThumbRadius: 6),
+                    overlayShape:
+                        const RoundSliderOverlayShape(overlayRadius: 12),
+                  ),
+                  child: Slider(
+                    value: currentSeconds,
+                    min: 0,
+                    max: maxSeconds,
+                    activeColor: const Color(0xFF10B981),
+                    inactiveColor: Colors.white12,
+                    onChanged: (val) {
+                      _audioPlayer.seek(Duration(milliseconds: val.round()));
+                    },
+                  ),
+                ),
+              ),
+              Text(
+                _formatDuration(_duration),
+                style: const TextStyle(fontSize: 11, color: Colors.white54),
+              ),
+            ],
+          ),
+
+          // Transport Controls (Shuffle, Prev, Play/Pause, Next, Repeat)
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              IconButton(
+                onPressed: () => setState(() => _isShuffle = !_isShuffle),
+                icon: Icon(
+                  Icons.shuffle_rounded,
+                  color:
+                      _isShuffle ? const Color(0xFF10B981) : Colors.white54,
+                ),
+                tooltip: 'Shuffle',
+              ),
+              IconButton(
+                onPressed: _playPrev,
+                icon: const Icon(Icons.skip_previous_rounded,
+                    size: 32, color: Colors.white),
+                tooltip: 'Sebelumnya',
+              ),
+              GestureDetector(
+                onTap: _togglePlayPause,
+                child: Container(
+                  width: 56,
+                  height: 56,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF10B981),
+                    borderRadius: BorderRadius.circular(18),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF10B981).withValues(alpha: 0.35),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Icon(
+                    _isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                    color: Colors.black,
+                    size: 34,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: _playNext,
+                icon: const Icon(Icons.skip_next_rounded,
+                    size: 32, color: Colors.white),
+                tooltip: 'Selanjutnya',
+              ),
+              IconButton(
+                onPressed: _cycleRepeatMode,
+                icon: Icon(
+                  _repeatMode == RepeatMode.one
+                      ? Icons.repeat_one_rounded
+                      : Icons.repeat_rounded,
+                  color: _repeatMode != RepeatMode.off
+                      ? const Color(0xFF10B981)
+                      : Colors.white54,
+                ),
+                tooltip: 'Repeat',
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

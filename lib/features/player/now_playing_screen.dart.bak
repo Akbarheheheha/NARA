@@ -1,0 +1,600 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/state/app_state.dart';
+import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_spacing.dart';
+import '../../core/theme/app_typography.dart';
+import '../../data/api/nara_api_client.dart';
+import '../../data/audio/audio_controller.dart';
+import '../../data/models/models.dart';
+import '../../shared/widgets/artwork_tile.dart';
+import '../../shared/widgets/track_row.dart';
+
+/// Opens the full-screen Now Playing modal sheet.
+Future<void> showNowPlayingSheet(BuildContext context) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: AppColors.obsidian,
+    shape: const RoundedRectangleBorder(),
+    builder: (_) => const NowPlayingScreen(),
+  );
+}
+
+/// Full-screen player following NARA's monochrome editorial aesthetic.
+class NowPlayingScreen extends ConsumerWidget {
+  const NowPlayingScreen({super.key});
+
+  String _sourceText(Track t) {
+    if (t.isDownloaded) return 'UNDUHAN';
+    return t.source == TrackSource.local ? 'LOKAL' : 'STREAMING';
+  }
+
+  void _openQueue(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppColors.elevated,
+      shape: const RoundedRectangleBorder(),
+      builder: (_) => const _QueueSheet(),
+    );
+  }
+
+  void _openLyrics(BuildContext context, Track track) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppColors.elevated,
+      shape: const RoundedRectangleBorder(),
+      builder: (_) => _LyricsSheet(track: track),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final playerState = ref.watch(playerProvider);
+    final notifier = ref.read(playerProvider.notifier);
+    final favs = ref.watch(favoritesProvider);
+    final track = playerState.current;
+
+    // Playback was stopped (swipe-dismiss, notification, etc.): close the
+    // sheet instead of leaving a stale or empty player on screen.
+    ref.listen<bool>(playerProvider.select((s) => s.current == null),
+        (_, empty) {
+      if (!empty) return;
+      final route = ModalRoute.of(context);
+      if (route == null || !route.isActive) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted || !route.isActive) return;
+        final nav = Navigator.of(context);
+        nav.popUntil((r) => r == route);
+        nav.pop();
+      });
+    });
+
+    if (track == null) {
+      return const Scaffold(
+        body: Center(child: Text('Belum ada lagu yang diputar')),
+      );
+    }
+
+    final isFav = favs.contains(track.id);
+    final totalMs = playerState.duration.inMilliseconds;
+    final posMs = playerState.position.inMilliseconds;
+    final sliderMax = totalMs > 0 ? totalMs.toDouble() : 1.0;
+    final sliderVal = posMs.toDouble().clamp(0.0, sliderMax);
+
+    return Scaffold(
+      backgroundColor: AppColors.obsidian,
+      appBar: AppBar(
+        leading: IconButton(
+          onPressed: () => Navigator.of(context).pop(),
+          tooltip: 'Tutup',
+          icon: Icon(
+            Icons.keyboard_arrow_down_rounded,
+            size: 28,
+            color: AppColors.ivory,
+          ),
+        ),
+        centerTitle: true,
+        title: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('SEDANG DIPUTAR', style: AppTypography.meta),
+            const SizedBox(height: 2),
+            Text(
+              track.album,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.metaStrong.copyWith(color: AppColors.ivory),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            onPressed: () => _openLyrics(context, track),
+            tooltip: 'Lirik',
+            icon: Icon(
+              Icons.lyrics_outlined,
+              color: AppColors.ivory,
+            ),
+          ),
+          IconButton(
+            onPressed: () => _openQueue(context),
+            tooltip: 'Antrean putar',
+            icon: Icon(
+              Icons.queue_music_rounded,
+              color: AppColors.ivory,
+            ),
+          ),
+          const SizedBox(width: AppSpacing.xs),
+        ],
+      ),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.pageMargin),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Spacer(),
+              // Large square editorial sleeve artwork
+              AspectRatio(
+                aspectRatio: 1,
+                child: ArtworkTile(
+                  label: track.title,
+                  url: track.artworkUrl,
+                ),
+              ),
+              const Spacer(),
+              // Source badge & error banner if any
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.sm,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(AppRadius.artwork),
+                    ),
+                    child: Text(
+                      _sourceText(track),
+                      style: AppTypography.metaStrong,
+                    ),
+                  ),
+                  if (playerState.error != null) ...[
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Text(
+                        playerState.error!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.meta.copyWith(
+                          color: AppColors.secondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: AppSpacing.md),
+              // Track Title, Artist, and Favorite button
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          track.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.displayMedium.copyWith(
+                            fontSize: 26,
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.xs),
+                        Text(
+                          '${track.artist}  ·  ${track.album}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.bodyLarge.copyWith(
+                            color: AppColors.secondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () =>
+                        ref.read(favoritesProvider.notifier).toggle(track.id),
+                    tooltip: isFav ? 'Hapus favorit' : 'Tambah favorit',
+                    icon: Icon(
+                      isFav ? Icons.favorite : Icons.favorite_border,
+                      color: isFav ? AppColors.ivory : AppColors.muted,
+                      size: 24,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.lg),
+              // Progress Seek Bar + Mono Timestamps
+              SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  overlayShape: SliderComponentShape.noOverlay,
+                ),
+                child: Slider(
+                  value: sliderVal,
+                  min: 0,
+                  max: sliderMax,
+                  onChanged: (v) =>
+                      notifier.seek(Duration(milliseconds: v.round())),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    TrackRow.formatDuration(playerState.position),
+                    style: AppTypography.meta,
+                  ),
+                  Text(
+                    TrackRow.formatDuration(playerState.duration),
+                    style: AppTypography.meta,
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.lg),
+              // Primary Transport Controls
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  IconButton(
+                    onPressed: notifier.toggleShuffle,
+                    tooltip: 'Acak',
+                    icon: Icon(
+                      Icons.shuffle_rounded,
+                      size: 22,
+                      color: playerState.shuffle
+                          ? AppColors.ivory
+                          : AppColors.muted,
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: notifier.previous,
+                    tooltip: 'Sebelumnya',
+                    icon: Icon(
+                      Icons.skip_previous_rounded,
+                      size: 36,
+                      color: AppColors.ivory,
+                    ),
+                  ),
+                  SizedBox(
+                    width: 68,
+                    height: 68,
+                    child: IconButton.filled(
+                      onPressed: notifier.toggle,
+                      tooltip: playerState.isPlaying ? 'Jeda' : 'Putar',
+                      style: IconButton.styleFrom(
+                        backgroundColor: AppColors.ivory,
+                        foregroundColor: AppColors.obsidian,
+                      ),
+                      icon: Icon(
+                        playerState.isPlaying
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        size: 36,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: notifier.next,
+                    tooltip: 'Berikutnya',
+                    icon: Icon(
+                      Icons.skip_next_rounded,
+                      size: 36,
+                      color: AppColors.ivory,
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: notifier.cycleRepeat,
+                    tooltip: 'Ulangi',
+                    icon: Icon(
+                      playerState.repeat == NaraRepeat.one
+                          ? Icons.repeat_one_rounded
+                          : Icons.repeat_rounded,
+                      size: 22,
+                      color: playerState.repeat == NaraRepeat.off
+                          ? AppColors.muted
+                          : AppColors.ivory,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.xl),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QueueSheet extends ConsumerWidget {
+  const _QueueSheet();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final playerState = ref.watch(playerProvider);
+    final notifier = ref.read(playerProvider.notifier);
+    final queue = playerState.queue.isNotEmpty
+        ? playerState.queue
+        : ref.watch(tracksProvider);
+    final current = playerState.current;
+
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.7,
+      minChildSize: 0.4,
+      maxChildSize: 0.95,
+      builder: (ctx, scrollController) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.pageMargin,
+                AppSpacing.lg,
+                AppSpacing.pageMargin,
+                AppSpacing.md,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('ANTREAN', style: AppTypography.meta),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${queue.length} lagu dalam daftar putar',
+                          style: AppTypography.headingLarge,
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: Icon(Icons.close, color: AppColors.secondary),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(),
+            Expanded(
+              child: ListView.builder(
+                controller: scrollController,
+                itemCount: queue.length,
+                itemBuilder: (_, i) {
+                  final t = queue[i];
+                  return TrackRow(
+                    track: t,
+                    isActive: current?.id == t.id,
+                    showDivider: i != queue.length - 1,
+                    onTap: () {
+                      if (playerState.queue.isNotEmpty) {
+                        notifier.skipToQueueItem(i);
+                      } else {
+                        notifier.play(t);
+                      }
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _LyricsSheet extends ConsumerStatefulWidget {
+  const _LyricsSheet({required this.track});
+
+  final Track track;
+
+  @override
+  ConsumerState<_LyricsSheet> createState() => _LyricsSheetState();
+}
+
+class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
+  late Future<LyricsData?> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = NaraApiClient.fetchLyrics(widget.track.id);
+  }
+
+  int _activeLineIndex(List<LyricLine> lines, Duration position) {
+    var active = -1;
+    for (var i = 0; i < lines.length; i++) {
+      if (position >= lines[i].timestamp) {
+        active = i;
+      } else {
+        break;
+      }
+    }
+    return active;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final playerState = ref.watch(playerProvider);
+    final notifier = ref.read(playerProvider.notifier);
+    final currentTrack = playerState.current ?? widget.track;
+
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.78,
+      minChildSize: 0.45,
+      maxChildSize: 0.96,
+      builder: (ctx, scrollController) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.pageMargin,
+                AppSpacing.lg,
+                AppSpacing.pageMargin,
+                AppSpacing.md,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('LIRIK', style: AppTypography.meta),
+                        const SizedBox(height: 2),
+                        Text(
+                          currentTrack.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.headingLarge,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          currentTrack.artist,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.bodyMedium,
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: Icon(Icons.close, color: AppColors.secondary),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(),
+            Expanded(
+              child: FutureBuilder<LyricsData?>(
+                future: _future,
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState == ConnectionState.waiting) {
+                    return Center(
+                      child: Text(
+                        'Memuat lirik...',
+                        style: AppTypography.bodyMedium,
+                      ),
+                    );
+                  }
+
+                  final data = snapshot.data;
+                  if (data == null) {
+                    return Center(
+                      child: Padding(
+                        padding: AppSpacing.pageInsets,
+                        child: Text(
+                          'Lirik belum tersedia untuk lagu ini.',
+                          textAlign: TextAlign.center,
+                          style: AppTypography.bodyMedium,
+                        ),
+                      ),
+                    );
+                  }
+
+                  if (data.instrumental) {
+                    return Center(
+                      child: Padding(
+                        padding: AppSpacing.pageInsets,
+                        child: Text(
+                          'Lagu instrumental — tanpa lirik.',
+                          textAlign: TextAlign.center,
+                          style: AppTypography.bodyMedium,
+                        ),
+                      ),
+                    );
+                  }
+
+                  if (data.hasSynced) {
+                    final activeIdx =
+                        _activeLineIndex(data.syncedLines, playerState.position);
+                    return ListView.builder(
+                      controller: scrollController,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.pageMargin,
+                        vertical: AppSpacing.lg,
+                      ),
+                      itemCount: data.syncedLines.length,
+                      itemBuilder: (_, i) {
+                        final line = data.syncedLines[i];
+                        final isActive = i == activeIdx;
+                        return InkWell(
+                          onTap: () => notifier.seek(line.timestamp),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            child: AnimatedDefaultTextStyle(
+                              duration: AppMotion.micro,
+                              style: AppTypography.headingLarge.copyWith(
+                                fontSize: isActive ? 22 : 18,
+                                height: 1.35,
+                                fontWeight:
+                                    isActive ? FontWeight.w700 : FontWeight.w500,
+                                color: isActive
+                                    ? AppColors.ivory
+                                    : AppColors.muted,
+                              ),
+                              child: Text(line.text),
+                            ),
+                          ),
+                        );
+                      },
+                    );
+                  }
+
+                  if (data.hasPlain) {
+                    return SingleChildScrollView(
+                      controller: scrollController,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.pageMargin,
+                        vertical: AppSpacing.lg,
+                      ),
+                      child: Text(
+                        data.plainLyrics!,
+                        style: AppTypography.bodyLarge.copyWith(
+                          fontSize: 17,
+                          height: 1.7,
+                        ),
+                      ),
+                    );
+                  }
+
+                  return Center(
+                    child: Text(
+                      'Lirik tidak ditemukan.',
+                      style: AppTypography.bodyMedium,
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
