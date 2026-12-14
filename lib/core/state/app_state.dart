@@ -1,16 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart' show EventChannel;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart' show ProcessingState;
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../data/api/connectivity_check.dart';
 import '../../data/api/nara_api_client.dart';
 import '../../data/audio/audio_controller.dart';
 import '../../data/audio/local_music_scanner.dart';
+import '../../data/downloads/download_manager.dart';
 import '../../data/history/listening_history.dart';
 import '../../data/mock/mock_data.dart';
 import '../../data/models/models.dart';
@@ -47,6 +53,149 @@ class ThemeModeNotifier extends Notifier<ThemeMode> {
 
 final themeModeProvider =
     NotifierProvider<ThemeModeNotifier, ThemeMode>(ThemeModeNotifier.new);
+
+/// Custom app background image state (picked from gallery) + readability scrim opacity.
+class AppBackgroundState {
+  const AppBackgroundState({
+    this.imagePath,
+    this.overlayOpacity = 0.58,
+  });
+
+  final String? imagePath;
+  final double overlayOpacity;
+
+  bool get hasCustomBackground => imagePath != null && imagePath!.isNotEmpty;
+
+  AppBackgroundState copyWith({
+    String? imagePath,
+    bool clearImage = false,
+    double? overlayOpacity,
+  }) {
+    return AppBackgroundState(
+      imagePath: clearImage ? null : (imagePath ?? this.imagePath),
+      overlayOpacity: overlayOpacity ?? this.overlayOpacity,
+    );
+  }
+}
+
+class AppBackgroundNotifier extends Notifier<AppBackgroundState> {
+  static const _pathKey = 'nara_custom_bg_path';
+  static const _overlayKey = 'nara_custom_bg_overlay';
+
+  @override
+  AppBackgroundState build() {
+    final prefs = ref.watch(sharedPrefsProvider);
+    final savedPath = prefs?.getString(_pathKey);
+    final overlay = (prefs?.getDouble(_overlayKey) ?? 0.58).clamp(0.40, 0.85);
+    final validPath =
+        (savedPath != null && savedPath.isNotEmpty && File(savedPath).existsSync())
+            ? savedPath
+            : null;
+    return AppBackgroundState(imagePath: validPath, overlayOpacity: overlay);
+  }
+
+  /// Estimates average perceived luminance (0.0 dark .. 1.0 bright) on a 32x32 sample.
+  Future<double?> _estimateImageLuminance(File imageFile) async {
+    ui.Codec? codec;
+    ui.Image? image;
+    try {
+      final bytes = await imageFile.readAsBytes();
+      codec = await ui.instantiateImageCodec(
+        bytes,
+        targetWidth: 32,
+        targetHeight: 32,
+      );
+      final frame = await codec.getNextFrame();
+      image = frame.image;
+      final byteData = await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (byteData == null || byteData.lengthInBytes < 4) return null;
+
+      double totalLum = 0;
+      final pixelCount = byteData.lengthInBytes ~/ 4;
+      for (var i = 0; i < byteData.lengthInBytes; i += 4) {
+        final r = byteData.getUint8(i) / 255.0;
+        final g = byteData.getUint8(i + 1) / 255.0;
+        final b = byteData.getUint8(i + 2) / 255.0;
+        totalLum += 0.299 * r + 0.587 * g + 0.114 * b;
+      }
+      return pixelCount > 0 ? totalLum / pixelCount : null;
+    } catch (_) {
+      return null;
+    } finally {
+      image?.dispose();
+      codec?.dispose();
+    }
+  }
+
+  Future<bool> pickFromGallery() async {
+    final files = await FilePicker.pickFiles(
+      type: FileType.image,
+    );
+    if (files.isEmpty) return false;
+    final sourcePath = files.first.path;
+    if (sourcePath == null || sourcePath.isEmpty) return false;
+
+    final sourceFile = File(sourcePath);
+    if (!await sourceFile.exists()) return false;
+
+    final docsDir = await getApplicationDocumentsDirectory();
+    final dotIdx = sourcePath.lastIndexOf('.');
+    final ext = (dotIdx != -1 && dotIdx > sourcePath.lastIndexOf(Platform.pathSeparator))
+        ? sourcePath.substring(dotIdx)
+        : '.jpg';
+    final destPath =
+        '${docsDir.path}${Platform.pathSeparator}nara_bg_${DateTime.now().millisecondsSinceEpoch}$ext';
+    await sourceFile.copy(destPath);
+
+    final oldPath = state.imagePath;
+    if (oldPath != null && oldPath != destPath && oldPath.startsWith(docsDir.path)) {
+      try {
+        final oldFile = File(oldPath);
+        if (await oldFile.exists()) await oldFile.delete();
+      } catch (_) {}
+    }
+
+    // Auto-switch Light/Dark appearance so text stays readable against the photo.
+    final lum = await _estimateImageLuminance(File(destPath));
+    if (lum != null) {
+      ref.read(themeModeProvider.notifier).setMode(
+            lum < 0.48 ? ThemeMode.dark : ThemeMode.light,
+          );
+    }
+
+    ref.read(sharedPrefsProvider)?.setString(_pathKey, destPath);
+    state = state.copyWith(imagePath: destPath);
+    return true;
+  }
+
+  void setOverlayOpacity(double value) {
+    final clamped = value.clamp(0.40, 0.85);
+    ref.read(sharedPrefsProvider)?.setDouble(_overlayKey, clamped);
+    state = state.copyWith(overlayOpacity: clamped);
+  }
+
+  Future<void> reset() async {
+    final oldPath = state.imagePath;
+    if (oldPath != null && oldPath.isNotEmpty) {
+      try {
+        final docsDir = await getApplicationDocumentsDirectory();
+        if (oldPath.startsWith(docsDir.path)) {
+          final oldFile = File(oldPath);
+          if (await oldFile.exists()) await oldFile.delete();
+        }
+      } catch (_) {}
+    }
+    ref.read(sharedPrefsProvider)?.remove(_pathKey);
+    state = state.copyWith(clearImage: true);
+  }
+}
+
+final appBackgroundProvider =
+    NotifierProvider<AppBackgroundNotifier, AppBackgroundState>(
+  AppBackgroundNotifier.new,
+);
 
 /// Map of trackId -> temporary demo WAV file path injected at startup.
 final demoTrackPathsProvider =
@@ -214,6 +363,142 @@ class SavedAlbumsNotifier extends Notifier<List<Album>> {
 final savedAlbumsProvider =
     NotifierProvider<SavedAlbumsNotifier, List<Album>>(
         SavedAlbumsNotifier.new);
+
+class DownloadsState {
+  const DownloadsState({
+    this.tracks = const [],
+    this.downloadingIds = const {},
+    this.progress = const {},
+  });
+
+  final List<Track> tracks;
+  final Set<String> downloadingIds;
+  final Map<String, double> progress;
+
+  bool isDownloaded(String id) => tracks.any((t) => t.id == id);
+  bool isDownloading(String id) => downloadingIds.contains(id);
+
+  DownloadsState copyWith({
+    List<Track>? tracks,
+    Set<String>? downloadingIds,
+    Map<String, double>? progress,
+  }) => DownloadsState(
+    tracks: tracks ?? this.tracks,
+    downloadingIds: downloadingIds ?? this.downloadingIds,
+    progress: progress ?? this.progress,
+  );
+}
+
+/// Manages offline downloaded tracks persisted in `SharedPreferences` + app storage.
+class DownloadsNotifier extends Notifier<DownloadsState> {
+  static const _key = 'nara_downloaded_tracks_v1';
+
+  @override
+  DownloadsState build() {
+    final prefs = ref.watch(sharedPrefsProvider);
+    final decoded = DownloadManager.decodeTracks(prefs?.getString(_key));
+    final existing = <Track>[];
+    for (final t in decoded) {
+      final path = t.filePath;
+      if (path != null && File(path).existsSync()) {
+        existing.add(t);
+      }
+    }
+    return DownloadsState(tracks: existing);
+  }
+
+  Future<bool> download(Track track) async {
+    if (state.isDownloaded(track.id) || state.isDownloading(track.id)) {
+      return state.isDownloaded(track.id);
+    }
+
+    state = state.copyWith(
+      downloadingIds: {...state.downloadingIds, track.id},
+      progress: {...state.progress, track.id: 0.0},
+    );
+
+    final saved = await DownloadManager.downloadTrack(
+      track,
+      onProgress: (p) {
+        if (!ref.mounted) return;
+        state = state.copyWith(progress: {...state.progress, track.id: p});
+      },
+    );
+
+    if (!ref.mounted) return saved != null;
+
+    final nextDownloading = Set<String>.from(state.downloadingIds)
+      ..remove(track.id);
+    final nextProgress = Map<String, double>.from(state.progress)
+      ..remove(track.id);
+
+    if (saved == null) {
+      state = state.copyWith(
+        downloadingIds: nextDownloading,
+        progress: nextProgress,
+      );
+      return false;
+    }
+
+    final nextTracks = [
+      saved,
+      for (final t in state.tracks)
+        if (t.id != saved.id) t,
+    ];
+    state = DownloadsState(
+      tracks: nextTracks,
+      downloadingIds: nextDownloading,
+      progress: nextProgress,
+    );
+    await _persist();
+    return true;
+  }
+
+  void cancel(String trackId) {
+    if (!state.isDownloading(trackId)) return;
+    DownloadManager.cancelDownload(trackId);
+    final nextDownloading = Set<String>.from(state.downloadingIds)
+      ..remove(trackId);
+    final nextProgress = Map<String, double>.from(state.progress)
+      ..remove(trackId);
+    state = state.copyWith(
+      downloadingIds: nextDownloading,
+      progress: nextProgress,
+    );
+  }
+
+  Future<void> remove(String trackId) async {
+    final target = state.tracks.where((t) => t.id == trackId).firstOrNull;
+    if (target == null) return;
+    await DownloadManager.deleteLocalFile(target.filePath);
+    if (!ref.mounted) return;
+    state = state.copyWith(
+      tracks: [
+        for (final t in state.tracks)
+          if (t.id != trackId) t,
+      ],
+    );
+    await _persist();
+  }
+
+  Future<void> _persist() async {
+    await ref
+        .read(sharedPrefsProvider)
+        ?.setString(_key, DownloadManager.encodeTracks(state.tracks));
+  }
+}
+
+final downloadsProvider =
+    NotifierProvider<DownloadsNotifier, DownloadsState>(DownloadsNotifier.new);
+
+final downloadedTracksProvider = Provider<List<Track>>((ref) {
+  final favs = ref.watch(favoritesProvider);
+  final dl = ref.watch(downloadsProvider);
+  return [
+    for (final t in dl.tracks)
+      t.copyWith(isFavorite: favs.contains(t.id), isDownloaded: true),
+  ];
+});
 
 /// Riwayat pencarian di Jelajah, terbaru di depan. Persisted in
 /// SharedPreferences.
@@ -490,6 +775,57 @@ final importedTracksProvider =
     NotifierProvider<ImportedTracksNotifier, List<Track>>(
         ImportedTracksNotifier.new);
 
+/// True hanya jika perangkat terbukti tidak punya koneksi (backend NARA dan
+/// internet sama-sama tidak terjangkau). Error API biasa tidak mengubahnya.
+class OfflineNotifier extends Notifier<bool> {
+  static const EventChannel _connectivityStream = EventChannel(
+    'com.vibeplay.apk_musik/connectivity',
+  );
+
+  Future<bool>? _checking;
+  StreamSubscription<dynamic>? _sub;
+
+  @override
+  bool build() {
+    if (Platform.isAndroid && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      _sub?.cancel();
+      _sub = _connectivityStream.receiveBroadcastStream().listen((event) {
+        if (!ref.mounted) return;
+        if (event == false) {
+          state = true;
+        } else if (event == true && state) {
+          recheck();
+        }
+      }, onError: (_) {});
+      ref.onDispose(() {
+        _sub?.cancel();
+        _sub = null;
+      });
+    }
+    return false;
+  }
+
+  /// Memeriksa ulang koneksi. Pemanggilan bersamaan berbagi satu pemeriksaan.
+  Future<bool> recheck() => _checking ??= _run();
+
+  Future<bool> _run() async {
+    try {
+      final offline = await ConnectivityCheck.isOffline();
+      if (ref.mounted) state = offline;
+      return offline;
+    } finally {
+      _checking = null;
+    }
+  }
+
+  void markOnline() {
+    if (state) state = false;
+  }
+}
+
+final offlineProvider =
+    NotifierProvider<OfflineNotifier, bool>(OfflineNotifier.new);
+
 /// Whether the initial backend catalog request is currently in flight.
 class BackendCatalogLoadingNotifier extends Notifier<bool> {
   @override
@@ -505,21 +841,30 @@ final backendCatalogLoadingProvider =
 /// Streaming catalog fetched from the NARA backend (`10.123.3.23:8000`).
 class BackendTracksNotifier extends Notifier<List<Track>> {
   bool _loaded = false;
+  bool _inFlight = false;
 
   @override
   List<Track> build() => const [];
 
   Future<void> loadCatalog({bool force = false}) async {
-    if (_loaded && !force) return;
-    _loaded = true;
+    if ((_loaded && !force) || _inFlight) return;
+    _inFlight = true;
     ref.read(backendCatalogLoadingProvider.notifier).setLoading(true);
     try {
       final fetched = await NaraApiClient.fetchInitialCatalog();
+      if (!ref.mounted) return;
       if (fetched.isNotEmpty) {
+        _loaded = true;
         state = fetched;
+        ref.read(offlineProvider.notifier).markOnline();
+      } else {
+        await ref.read(offlineProvider.notifier).recheck();
       }
     } finally {
-      ref.read(backendCatalogLoadingProvider.notifier).setLoading(false);
+      _inFlight = false;
+      if (ref.mounted) {
+        ref.read(backendCatalogLoadingProvider.notifier).setLoading(false);
+      }
     }
   }
 }
@@ -527,6 +872,18 @@ class BackendTracksNotifier extends Notifier<List<Track>> {
 final backendTracksProvider =
     NotifierProvider<BackendTracksNotifier, List<Track>>(
         BackendTracksNotifier.new);
+
+/// Whether the Indonesia Terpopuler chart request is currently in flight.
+class IndonesiaChartLoadingNotifier extends Notifier<bool> {
+  @override
+  bool build() => true;
+
+  void setLoading(bool value) => state = value;
+}
+
+final indonesiaChartLoadingProvider =
+    NotifierProvider<IndonesiaChartLoadingNotifier, bool>(
+        IndonesiaChartLoadingNotifier.new);
 
 /// Popular Indonesian tracks for the "Terpopuler · Indonesia" chart.
 class IndonesiaChartNotifier extends Notifier<List<Track>> {
@@ -539,15 +896,22 @@ class IndonesiaChartNotifier extends Notifier<List<Track>> {
   Future<void> load({bool force = false}) async {
     if ((_loaded && !force) || _inFlight) return;
     _inFlight = true;
+    ref.read(indonesiaChartLoadingProvider.notifier).setLoading(true);
     try {
       final fetched = await NaraApiClient.fetchIndonesiaTopTracks();
       if (!ref.mounted) return;
-      _loaded = true;
       if (fetched.isNotEmpty) {
+        _loaded = true;
         state = fetched;
+        ref.read(offlineProvider.notifier).markOnline();
+      } else {
+        await ref.read(offlineProvider.notifier).recheck();
       }
     } finally {
       _inFlight = false;
+      if (ref.mounted) {
+        ref.read(indonesiaChartLoadingProvider.notifier).setLoading(false);
+      }
     }
   }
 }
@@ -556,13 +920,13 @@ final indonesiaChartProvider =
     NotifierProvider<IndonesiaChartNotifier, List<Track>>(
         IndonesiaChartNotifier.new);
 
-/// Top Indonesian chart tracks with live favorite status and offline fallback.
+/// Top Indonesian chart tracks with live favorite status. Kosong jika data
+/// online belum/tidak bisa dimuat (tanpa fallback mock).
 final indonesiaTopTracksProvider = Provider<List<Track>>((ref) {
   final favs = ref.watch(favoritesProvider);
   final remote = ref.watch(indonesiaChartProvider);
-  final source = remote.isNotEmpty ? remote : MockData.tracks;
   return [
-    for (final t in source) t.copyWith(isFavorite: favs.contains(t.id)),
+    for (final t in remote) t.copyWith(isFavorite: favs.contains(t.id)),
   ];
 });
 
@@ -570,9 +934,8 @@ final indonesiaTopTracksProvider = Provider<List<Track>>((ref) {
 final globalTopTracksProvider = Provider<List<Track>>((ref) {
   final favs = ref.watch(favoritesProvider);
   final remote = ref.watch(backendTracksProvider);
-  final source = remote.isNotEmpty ? remote : MockData.tracks;
   return [
-    for (final t in source) t.copyWith(isFavorite: favs.contains(t.id)),
+    for (final t in remote) t.copyWith(isFavorite: favs.contains(t.id)),
   ];
 });
 
@@ -590,9 +953,12 @@ class NewReleasesNotifier extends Notifier<List<Album>> {
     try {
       final fetched = await NaraApiClient.fetchNewReleases();
       if (!ref.mounted) return;
-      _loaded = true;
       if (fetched.isNotEmpty) {
+        _loaded = true;
         state = fetched;
+        ref.read(offlineProvider.notifier).markOnline();
+      } else {
+        await ref.read(offlineProvider.notifier).recheck();
       }
     } finally {
       _inFlight = false;
@@ -603,10 +969,9 @@ class NewReleasesNotifier extends Notifier<List<Album>> {
 final newReleasesProvider =
     NotifierProvider<NewReleasesNotifier, List<Album>>(NewReleasesNotifier.new);
 
-/// Live "Rilis Terbaru" albums with automatic fallback to [MockData.albums] when offline.
+/// Live "Rilis Terbaru" albums. Kosong jika data online tidak bisa dimuat.
 final albumsProvider = Provider<List<Album>>((ref) {
-  final remote = ref.watch(newReleasesProvider);
-  return remote.isNotEmpty ? remote : MockData.albums;
+  return ref.watch(newReleasesProvider);
 });
 
 /// Chart artists fetched from the NARA backend (`/v1/charts/artists`).
@@ -623,9 +988,12 @@ class ChartArtistsNotifier extends Notifier<List<Artist>> {
     try {
       final fetched = await NaraApiClient.fetchChartArtists();
       if (!ref.mounted) return;
-      _loaded = true;
       if (fetched.isNotEmpty) {
+        _loaded = true;
         state = fetched;
+        ref.read(offlineProvider.notifier).markOnline();
+      } else {
+        await ref.read(offlineProvider.notifier).recheck();
       }
     } finally {
       _inFlight = false;
@@ -637,30 +1005,32 @@ final chartArtistsProvider =
     NotifierProvider<ChartArtistsNotifier, List<Artist>>(
         ChartArtistsNotifier.new);
 
-/// Live artists with automatic fallback to [MockData.artists] when offline.
+/// Live chart artists. Kosong jika data online tidak bisa dimuat.
 final artistsProvider = Provider<List<Artist>>((ref) {
-  final remote = ref.watch(chartArtistsProvider);
-  return remote.isNotEmpty ? remote : MockData.artists;
+  return ref.watch(chartArtistsProvider);
 });
 
-/// All tracks (user imported/scanned local + backend streaming + offline fallback mock)
-/// with the current favorite flag applied.
+/// All tracks (user imported/scanned local + backend streaming)
+/// with the current favorite flag applied. Tanpa fallback mock.
 final tracksProvider = Provider<List<Track>>((ref) {
   final favs = ref.watch(favoritesProvider);
   final imported = ref.watch(importedTracksProvider);
   final backend = ref.watch(backendTracksProvider);
-  final isLoading = ref.watch(backendCatalogLoadingProvider);
-  final demoPaths = ref.watch(demoTrackPathsProvider);
+  final downloads = ref.watch(downloadsProvider);
+  final downloadedById = {for (final t in downloads.tracks) t.id: t};
+
+  Track applyFlags(Track t) {
+    final dl = downloadedById[t.id];
+    return t.copyWith(
+      isFavorite: favs.contains(t.id),
+      isDownloaded: dl != null || t.isDownloaded,
+      filePath: dl?.filePath ?? t.filePath,
+    );
+  }
 
   return [
-    for (final t in imported) t.copyWith(isFavorite: favs.contains(t.id)),
-    for (final t in backend) t.copyWith(isFavorite: favs.contains(t.id)),
-    if (backend.isEmpty && !isLoading)
-      for (final t in MockData.tracks)
-        t.copyWith(
-          isFavorite: favs.contains(t.id),
-          filePath: t.filePath ?? demoPaths[t.id],
-        ),
+    for (final t in imported) applyFlags(t),
+    for (final t in backend) applyFlags(t),
   ];
 });
 
@@ -777,6 +1147,139 @@ final listeningHistoryProvider =
     NotifierProvider<ListeningHistoryNotifier, List<ListeningEntry>>(
         ListeningHistoryNotifier.new);
 
+/// Satu lagu dalam rekap bulanan.
+class RecapTrack {
+  const RecapTrack({
+    required this.title,
+    required this.artist,
+    required this.count,
+  });
+
+  final String title;
+  final String artist;
+  final int count;
+
+  Map<String, dynamic> toJson() => {'t': title, 'a': artist, 'n': count};
+
+  factory RecapTrack.fromJson(Map<String, dynamic> j) => RecapTrack(
+        title: j['t']?.toString() ?? '',
+        artist: j['a']?.toString() ?? '',
+        count: (j['n'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// Hitungan dengar satu bulan: total putaran, per lagu, dan per artis.
+class MonthlyRecap {
+  const MonthlyRecap({
+    this.total = 0,
+    this.tracks = const {},
+    this.artists = const {},
+  });
+
+  final int total;
+  final Map<String, RecapTrack> tracks;
+  final Map<String, int> artists;
+
+  MonthlyRecap withPlay(String key, Track t) {
+    final nextTracks = Map<String, RecapTrack>.of(tracks);
+    final old = nextTracks[key];
+    nextTracks[key] = RecapTrack(
+      title: t.title,
+      artist: t.artist,
+      count: (old?.count ?? 0) + 1,
+    );
+    final nextArtists = Map<String, int>.of(artists);
+    final artist = t.artist.trim();
+    if (artist.isNotEmpty) {
+      nextArtists[artist] = (nextArtists[artist] ?? 0) + 1;
+    }
+    return MonthlyRecap(
+      total: total + 1,
+      tracks: nextTracks,
+      artists: nextArtists,
+    );
+  }
+
+  List<RecapTrack> topTracks([int n = 5]) {
+    final list = tracks.values.toList()
+      ..sort((a, b) => b.count.compareTo(a.count));
+    return list.take(n).toList();
+  }
+
+  List<MapEntry<String, int>> topArtists([int n = 5]) {
+    final list = artists.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return list.take(n).toList();
+  }
+
+  Map<String, dynamic> toJson() => {
+        'total': total,
+        'tracks': {for (final e in tracks.entries) e.key: e.value.toJson()},
+        'artists': artists,
+      };
+
+  factory MonthlyRecap.fromJson(Map<String, dynamic> j) => MonthlyRecap(
+        total: (j['total'] as num?)?.toInt() ?? 0,
+        tracks: {
+          for (final e in (j['tracks'] as Map<String, dynamic>? ?? {}).entries)
+            e.key: RecapTrack.fromJson(e.value as Map<String, dynamic>),
+        },
+        artists: {
+          for (final e in (j['artists'] as Map<String, dynamic>? ?? {}).entries)
+            e.key: (e.value as num).toInt(),
+        },
+      );
+}
+
+/// Rekap dengar per bulan (kunci 'yyyy-MM'). Hanya mencatat sejak fitur ini
+/// ada; data bulan sebelumnya tidak bisa dipulihkan. Terpisah dari
+/// [ListeningHistoryNotifier] agar rekomendasi tidak terpengaruh.
+class MonthlyRecapNotifier extends Notifier<Map<String, MonthlyRecap>> {
+  static const _key = 'nara_monthly_recap_v1';
+  static const _keepMonths = 12;
+
+  static String monthKey(DateTime d) =>
+      '${d.year}-${d.month.toString().padLeft(2, '0')}';
+
+  @override
+  Map<String, MonthlyRecap> build() {
+    final raw = ref.watch(sharedPrefsProvider)?.getString(_key);
+    if (raw == null) return const {};
+    try {
+      final m = jsonDecode(raw) as Map<String, dynamic>;
+      return {
+        for (final e in m.entries)
+          e.key: MonthlyRecap.fromJson(e.value as Map<String, dynamic>),
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  void record(Track track) {
+    if (track.id.isEmpty) return;
+    final mk = monthKey(ref.read(listeningClockProvider)());
+    final key = ListeningEntry.keyOf(track.source, track.id);
+    final next = Map<String, MonthlyRecap>.of(state);
+    next[mk] = (next[mk] ?? const MonthlyRecap()).withPlay(key, track);
+    if (next.length > _keepMonths) {
+      final keys = next.keys.toList()..sort();
+      for (final k in keys.take(next.length - _keepMonths)) {
+        next.remove(k);
+      }
+    }
+    state = next;
+    ref.read(sharedPrefsProvider)?.setString(
+          _key,
+          jsonEncode({for (final e in next.entries) e.key: e.value.toJson()}),
+        );
+  }
+}
+
+final monthlyRecapProvider =
+    NotifierProvider<MonthlyRecapNotifier, Map<String, MonthlyRecap>>(
+        MonthlyRecapNotifier.new);
+
 /// The single AudioController. Created in main() via AudioService.init and
 /// injected with a ProviderScope override.
 final audioHandlerProvider = Provider<AudioController>(
@@ -860,6 +1363,7 @@ class PlayerNotifier extends Notifier<NaraPlayerState> {
     onValidPlay: (t) {
       ref.read(skippedTrackKeysProvider.notifier).clearSkip(t);
       ref.read(listeningHistoryProvider.notifier).recordValidPlay(t);
+      ref.read(monthlyRecapProvider.notifier).record(t);
     },
   );
 

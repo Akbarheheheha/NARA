@@ -1,6 +1,5 @@
 import 'package:apk_musik/core/state/app_state.dart';
 import 'package:apk_musik/data/api/nara_api_client.dart';
-import 'package:apk_musik/data/mock/mock_data.dart';
 import 'package:apk_musik/data/models/models.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -59,7 +58,7 @@ void main() {
     expect(tracks.map((t) => t.id), ['1']);
   });
 
-  test('artistsProvider returns remote artists when loaded and falls back to MockData.artists', () async {
+  test('artistsProvider is empty before load (no mock fallback) and returns remote artists when loaded', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final container = ProviderContainer(
@@ -67,7 +66,7 @@ void main() {
     );
     addTearDown(container.dispose);
 
-    expect(container.read(artistsProvider), MockData.artists);
+    expect(container.read(artistsProvider), isEmpty);
 
     container.read(chartArtistsProvider.notifier).state = const [
       Artist(id: 'api-1', name: 'Hindia', genre: 'Artis'),

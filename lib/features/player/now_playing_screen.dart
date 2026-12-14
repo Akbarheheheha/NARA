@@ -54,8 +54,43 @@ class NowPlayingScreen extends ConsumerWidget {
         ref.read(favoritesProvider.notifier).toggle(track.id, track: track);
       case RingAction.playlist:
         showPlaylistSheet(context, track);
+      case RingAction.download:
+        final dl = ref.read(downloadsProvider);
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        if (dl.isDownloading(track.id)) {
+          ref.read(downloadsProvider.notifier).cancel(track.id);
+          messenger?.showSnackBar(
+            SnackBar(content: Text('Unduhan "${track.title}" dibatalkan.')),
+          );
+          return;
+        }
+        if (dl.isDownloaded(track.id)) {
+          ref.read(downloadsProvider.notifier).remove(track.id);
+          messenger?.showSnackBar(
+            SnackBar(content: Text('Unduhan "${track.title}" dihapus.')),
+          );
+          return;
+        }
+        messenger?.showSnackBar(
+          SnackBar(content: Text('Mengunduh "${track.title}"…')),
+        );
+        ref.read(downloadsProvider.notifier).download(track).then((ok) {
+          if (!context.mounted) return;
+          if (!ok && ref.read(downloadsProvider).isDownloading(track.id)) return;
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(
+              content: Text(
+                ok
+                    ? '"${track.title}" siap diputar offline.'
+                    : 'Unduhan "${track.title}" tidak selesai.',
+              ),
+            ),
+          );
+        });
       case RingAction.timer:
         showSleepTimerSheet(context);
+      case RingAction.speed:
+        break; // Ditangani panel menu di cover_menu_stage.dart.
       case RingAction.equalizer:
         showEqualizerSheet(context);
       case RingAction.album:
@@ -133,6 +168,10 @@ class NowPlayingScreen extends ConsumerWidget {
 
     final isFav = favs.contains(track.id);
     final timerActive = ref.watch(sleepTimerProvider).active;
+    final downloads = ref.watch(downloadsProvider);
+    final isDownloaded = downloads.isDownloaded(track.id);
+    final isDownloading = downloads.isDownloading(track.id);
+    final downloadProgress = downloads.progress[track.id];
 
     final isDark = AppColors.isDark;
     final overlay = SystemUiOverlayStyle(
@@ -171,6 +210,15 @@ class NowPlayingScreen extends ConsumerWidget {
                       ),
                     ),
                     const Spacer(),
+                    IconButton(
+                      onPressed: () => _openQueue(context),
+                      tooltip: 'Antrean putar',
+                      icon: Icon(
+                        Icons.queue_music_rounded,
+                        size: 24,
+                        color: AppColors.ivory,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -196,6 +244,9 @@ class NowPlayingScreen extends ConsumerWidget {
                     height: mh,
                     isFavorite: isFav,
                     timerActive: timerActive,
+                    isDownloaded: isDownloaded,
+                    isDownloading: isDownloading,
+                    downloadProgress: downloadProgress,
                     onAction: (a) => _runAction(context, ref, track, a),
                   );
                 },

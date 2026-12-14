@@ -1,6 +1,5 @@
 import 'package:apk_musik/core/state/app_state.dart';
 import 'package:apk_musik/data/api/nara_api_client.dart';
-import 'package:apk_musik/data/mock/mock_data.dart';
 import 'package:apk_musik/data/models/models.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -41,7 +40,7 @@ void main() {
     );
   });
 
-  test('indonesiaTopTracksProvider and globalTopTracksProvider use remote data when loaded and fallback to MockData', () async {
+  test('indonesiaTopTracksProvider and globalTopTracksProvider are empty before load (no mock fallback) and use remote data when loaded', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
 
@@ -50,14 +49,8 @@ void main() {
     );
     addTearDown(container.dispose);
 
-    expect(
-      container.read(indonesiaTopTracksProvider).map((t) => t.id),
-      MockData.tracks.map((t) => t.id),
-    );
-    expect(
-      container.read(globalTopTracksProvider).map((t) => t.id),
-      MockData.tracks.map((t) => t.id),
-    );
+    expect(container.read(indonesiaTopTracksProvider), isEmpty);
+    expect(container.read(globalTopTracksProvider), isEmpty);
 
     const indoTrack = Track(
       id: 'indo-1',

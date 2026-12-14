@@ -12,6 +12,7 @@ class TrackRow extends StatelessWidget {
     super.key,
     required this.track,
     this.onTap,
+    this.onLongPress,
     this.onFavorite,
     this.isActive = false,
     this.showSource = true,
@@ -20,6 +21,7 @@ class TrackRow extends StatelessWidget {
 
   final Track track;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final VoidCallback? onFavorite;
   final bool isActive;
   final bool showSource;
@@ -43,6 +45,7 @@ class TrackRow extends StatelessWidget {
       label: '${track.title}, ${track.artist}',
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Container(
           padding: const EdgeInsets.symmetric(
             horizontal: AppSpacing.pageMargin,

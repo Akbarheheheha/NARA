@@ -9,7 +9,6 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_typography.dart';
 import '../../data/api/nara_api_client.dart';
-import '../../data/mock/mock_data.dart';
 import '../../data/models/models.dart';
 
 /// One quiet step: pick at least 3 artists. Skippable at any time.
@@ -60,7 +59,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     ];
     if (!mounted) return;
     setState(() {
-      _suggested = merged.isNotEmpty ? merged : MockData.artists;
+      _suggested = merged;
       _loading = false;
     });
   }

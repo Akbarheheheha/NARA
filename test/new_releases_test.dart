@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:apk_musik/core/state/app_state.dart';
 import 'package:apk_musik/data/api/nara_api_client.dart';
-import 'package:apk_musik/data/mock/mock_data.dart';
 import 'package:apk_musik/data/models/models.dart';
 import 'package:apk_musik/shared/widgets/state_views.dart';
 import 'package:apk_musik/shared/widgets/track_list_sheet.dart';
@@ -114,7 +113,7 @@ void main() {
     expect(byArtist.map((t) => t.id), ['3']);
   });
 
-  test('albumsProvider uses remote albums when loaded and MockData.albums as fallback', () async {
+  test('albumsProvider is empty before load (no mock fallback) and uses remote albums when loaded', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final container = ProviderContainer(
@@ -122,7 +121,7 @@ void main() {
     );
     addTearDown(container.dispose);
 
-    expect(container.read(albumsProvider), MockData.albums);
+    expect(container.read(albumsProvider), isEmpty);
 
     container.read(newReleasesProvider.notifier).state = const [
       Album(id: 'live-1', title: 'Live Album', artist: 'Live Artist', year: 2026),

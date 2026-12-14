@@ -8,6 +8,7 @@ import '../../../core/theme/app_spacing.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../data/api/nara_api_client.dart';
 import '../../../data/models/models.dart';
+import 'lyric_share_card.dart';
 
 /// Panel sisi kanan: judul + artis di atas, lirik tersinkron di bawahnya.
 class LyricsPanel extends ConsumerStatefulWidget {
@@ -26,7 +27,17 @@ class _LyricsPanelState extends ConsumerState<LyricsPanel> {
   @override
   void initState() {
     super.initState();
-    _future = NaraApiClient.fetchLyrics(widget.track.id);
+    _future = _load();
+  }
+
+  Future<LyricsData?> _load() {
+    final t = widget.track;
+    return NaraApiClient.fetchLyrics(
+      t.id,
+      title: t.title,
+      artist: t.artist,
+      duration: t.duration,
+    );
   }
 
   @override
@@ -34,7 +45,7 @@ class _LyricsPanelState extends ConsumerState<LyricsPanel> {
     super.didUpdateWidget(old);
     if (old.track.id != widget.track.id) {
       _preferPlain = false;
-      _future = NaraApiClient.fetchLyrics(widget.track.id);
+      _future = _load();
     }
   }
 
@@ -98,6 +109,7 @@ class _LyricsPanelState extends ConsumerState<LyricsPanel> {
                           ? _SyncedLyrics(
                               key: const ValueKey('synced'),
                               lines: data.syncedLines,
+                              track: t,
                             )
                           : _PlainLyrics(
                               key: const ValueKey('plain'),
@@ -223,8 +235,9 @@ class _PlainLyrics extends StatelessWidget {
 }
 
 class _SyncedLyrics extends ConsumerStatefulWidget {
-  const _SyncedLyrics({super.key, required this.lines});
+  const _SyncedLyrics({super.key, required this.lines, required this.track});
   final List<LyricLine> lines;
+  final Track track;
 
   @override
   ConsumerState<_SyncedLyrics> createState() => _SyncedLyricsState();
@@ -319,6 +332,12 @@ class _SyncedLyricsState extends ConsumerState<_SyncedLyrics> {
                 InkWell(
                   key: _keys[i],
                   onTap: () => notifier.seek(widget.lines[i].timestamp),
+                  onLongPress: () => showLyricShareSheet(
+                    context,
+                    track: widget.track,
+                    lines: widget.lines,
+                    startIndex: i,
+                  ),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     child: AnimatedDefaultTextStyle(

@@ -9,33 +9,52 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 
 /// Aksi cepat pada ring, berurutan dalam loop tak terbatas.
-enum RingAction { favorite, playlist, timer, equalizer, album, artist, share }
+enum RingAction { favorite, playlist, download, timer, speed, equalizer, album, artist, share }
 
 const double _itemW = 76;
 const double _itemH = 58;
 const double _stepRad = 26 * math.pi / 180;
-const int _count = 7;
+final int _count = RingAction.values.length;
 
 Color get _activeColor =>
     AppColors.isDark ? AppColors.ivory : const Color(0xFF202020);
 Color get _inactiveColor =>
     AppColors.isDark ? AppColors.muted : const Color(0xFFC8C6C0);
 
-String _label(RingAction a) => switch (a) {
+String _label(
+  RingAction a, {
+  bool isDownloaded = false,
+  bool isDownloading = false,
+}) => switch (a) {
       RingAction.favorite => 'Favorit',
       RingAction.playlist => 'Playlist',
+      RingAction.download => isDownloading
+          ? 'Mengunduh'
+          : (isDownloaded ? 'Terunduh' : 'Unduh'),
       RingAction.timer => 'Timer',
+      RingAction.speed => 'Kecepatan',
       RingAction.equalizer => 'Equalizer',
       RingAction.album => 'Album',
       RingAction.artist => 'Artis',
       RingAction.share => 'Bagikan',
     };
 
-IconData _iconFor(RingAction a, {required bool fav}) => switch (a) {
+IconData _iconFor(
+  RingAction a, {
+  required bool fav,
+  bool isDownloaded = false,
+  bool isDownloading = false,
+}) => switch (a) {
       RingAction.favorite =>
         fav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
       RingAction.playlist => Icons.playlist_add_rounded,
+      RingAction.download => isDownloading
+          ? Icons.downloading_rounded
+          : (isDownloaded
+              ? Icons.download_done_rounded
+              : Icons.download_outlined),
       RingAction.timer => Icons.timer_outlined,
+      RingAction.speed => Icons.speed_rounded,
       RingAction.equalizer => Icons.tune_rounded,
       RingAction.album => Icons.album_outlined,
       RingAction.artist => Icons.person_outline_rounded,
@@ -56,11 +75,17 @@ class RotaryActionRing extends StatefulWidget {
     required this.isFavorite,
     required this.timerActive,
     required this.onAction,
+    this.isDownloaded = false,
+    this.isDownloading = false,
+    this.downloadProgress,
   });
 
   final double artRadius;
   final bool isFavorite;
   final bool timerActive;
+  final bool isDownloaded;
+  final bool isDownloading;
+  final double? downloadProgress;
   final ValueChanged<RingAction> onAction;
 
   static double ringRadiusFor(double artRadius) => artRadius + 30;
@@ -247,7 +272,18 @@ class _RotaryActionRingState extends State<RotaryActionRing>
     final y = _cy + math.sin(angle) * _rr;
     final fav = action == RingAction.favorite && widget.isFavorite;
     final timerOn = action == RingAction.timer && widget.timerActive;
-    final label = timerOn ? '${_label(action)} •' : _label(action);
+    final baseLabel = (action == RingAction.download &&
+            widget.isDownloading &&
+            widget.downloadProgress != null &&
+            widget.downloadProgress! > 0)
+        ? '${(widget.downloadProgress! * 100).round()}%'
+        : _label(
+            action,
+            isDownloaded: widget.isDownloaded,
+            isDownloading: widget.isDownloading,
+          );
+    final label = timerOn ? '$baseLabel •' : baseLabel;
+    final iconColor = Color.lerp(_inactiveColor, _activeColor, t);
 
     return Positioned(
       left: x - _itemW / 2,
@@ -266,15 +302,42 @@ class _RotaryActionRingState extends State<RotaryActionRing>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(
-                    _iconFor(action, fav: fav),
-                    size: 22,
-                    color: Color.lerp(
-                      _inactiveColor,
-                      _activeColor,
-                      t,
+                  if (action == RingAction.download && widget.isDownloading)
+                    SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          CircularProgressIndicator(
+                            value: (widget.downloadProgress != null &&
+                                    widget.downloadProgress! > 0)
+                                ? widget.downloadProgress
+                                : null,
+                            strokeWidth: 2.0,
+                            color: iconColor,
+                            backgroundColor:
+                                _inactiveColor.withValues(alpha: 0.3),
+                          ),
+                          Icon(
+                            Icons.arrow_downward_rounded,
+                            size: 13,
+                            color: iconColor,
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    Icon(
+                      _iconFor(
+                        action,
+                        fav: fav,
+                        isDownloaded: widget.isDownloaded,
+                        isDownloading: widget.isDownloading,
+                      ),
+                      size: 22,
+                      color: iconColor,
                     ),
-                  ),
                   ClipRect(
                     child: Align(
                       heightFactor: t,

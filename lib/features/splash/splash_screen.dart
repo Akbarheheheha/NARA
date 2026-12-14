@@ -8,7 +8,6 @@ import '../../core/state/app_state.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_typography.dart';
-import '../../data/mock/mock_data.dart';
 
 /// Soft overshoot: rises slightly past the target, then settles.
 class _SoftOvershoot extends Curve {
@@ -154,9 +153,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
   void _precacheHomeImages() {
     final urls = <String?>[
-      MockData.playlists.first.artworkUrl,
       'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80',
-      for (final t in MockData.tracks.take(4)) t.artworkUrl,
     ];
     for (final url in urls) {
       if (url != null && url.isNotEmpty) {

@@ -11,11 +11,13 @@ import '../../data/api/nara_api_client.dart';
 import '../../data/mock/mock_data.dart';
 import '../../data/models/models.dart';
 import '../../shared/widgets/artwork_tile.dart';
+import '../../shared/widgets/offline_state_view.dart';
 import '../../shared/widgets/section_header.dart';
 import '../../shared/widgets/state_views.dart';
 import '../../shared/widgets/track_list_sheet.dart';
 import '../../shared/widgets/track_row.dart';
 import '../player/now_playing_screen.dart';
+import 'widgets/recognize_song_sheet.dart';
 
 /// Discover: search first, then editorial sections.
 /// Genres are a typographic list, not a grid of cards.
@@ -32,8 +34,8 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
   Timer? _debounce;
   List<Track> _remoteResults = const [];
   List<Artist> _remoteArtists = const [];
+  List<Album> _remoteAlbums = const [];
   bool _isSearchingRemote = false;
-  int _historyPage = 0;
 
   @override
   void initState() {
@@ -58,6 +60,7 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
       if (value.trim().isEmpty) {
         _remoteResults = const [];
         _remoteArtists = const [];
+        _remoteAlbums = const [];
         _isSearchingRemote = false;
       }
     });
@@ -68,18 +71,31 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
 
     setState(() => _isSearchingRemote = true);
     _debounce = Timer(const Duration(milliseconds: 380), () async {
-      // Lagu dan artis dicari bersamaan agar tidak saling menunggu.
+      // Lagu, artis, dan album dicari bersamaan agar tidak saling menunggu.
       final tracksFuture = NaraApiClient.searchTracks(q);
       final artistsFuture = NaraApiClient.searchArtists(q);
+      final albumsFuture = NaraApiClient.searchAlbums(q);
       final fetched = await tracksFuture;
       final artists = await artistsFuture;
+      final albums = await albumsFuture;
       if (!mounted || _query.trim() != q) return;
       setState(() {
         _remoteResults = fetched;
         _remoteArtists = artists;
+        _remoteAlbums = albums;
         _isSearchingRemote = false;
       });
     });
+  }
+
+  /// Tombol "Coba kembali": periksa koneksi, lalu muat ulang data asli.
+  Future<void> _retryOnline() async {
+    final offline = await ref.read(offlineProvider.notifier).recheck();
+    if (offline || !mounted) return;
+    await Future.wait<void>([
+      ref.read(newReleasesProvider.notifier).load(force: true),
+      ref.read(chartArtistsProvider.notifier).load(force: true),
+    ]);
   }
 
   void _setQuery(String value) {
@@ -101,7 +117,7 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
     final q = _query.trim().toLowerCase();
     if (q.isEmpty) return const [];
     final genreByArtist = {
-      for (final a in MockData.artists) a.name: a.genre.toLowerCase(),
+      for (final a in ref.read(artistsProvider)) a.name: a.genre.toLowerCase(),
     };
     final localMatches = tracks.where((t) {
       return t.title.toLowerCase().contains(q) ||
@@ -131,6 +147,30 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
     final searching = _query.trim().isNotEmpty;
     final results = _results(tracks);
     final history = ref.watch(searchHistoryProvider);
+    final isOffline = ref.watch(offlineProvider);
+    final showOffline = isOffline && albums.isEmpty && artists.isEmpty;
+
+    if (showOffline && !searching) {
+      // Offline: satu halaman penuh, bukan satu section.
+      return SafeArea(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.pageMargin,
+                AppSpacing.md,
+                AppSpacing.pageMargin,
+                0,
+              ),
+              child: Text('Jelajah', style: AppTypography.displayMedium),
+            ),
+            Expanded(child: OfflineStateView(onRetry: _retryOnline)),
+          ],
+        ),
+      );
+    }
 
     return SafeArea(
       bottom: false,
@@ -152,6 +192,10 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text('Jelajah', style: AppTypography.displayMedium),
+                if (isOffline) ...[
+                  const SizedBox(height: AppSpacing.sm),
+                  OfflineNoticeBar(onRetry: _retryOnline),
+                ],
                 const SizedBox(height: AppSpacing.lg),
                 Semantics(
                   textField: true,
@@ -175,8 +219,11 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
                         size: 20,
                         color: AppColors.muted,
                       ),
-                      suffixIcon: searching
-                          ? IconButton(
+                      suffixIcon: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (searching)
+                            IconButton(
                               tooltip: 'Hapus pencarian',
                               onPressed: () => _setQuery(''),
                               icon: Icon(
@@ -184,8 +231,24 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
                                 size: 18,
                                 color: AppColors.secondary,
                               ),
-                            )
-                          : null,
+                            ),
+                          IconButton(
+                            tooltip: 'Kenali lagu dari suara',
+                            onPressed: () {
+                              FocusManager.instance.primaryFocus?.unfocus();
+                              showRecognizeSongSheet(
+                                context,
+                                onFallbackSearch: _setQuery,
+                              );
+                            },
+                            icon: Icon(
+                              Icons.graphic_eq_rounded,
+                              size: 20,
+                              color: AppColors.ivory,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -197,6 +260,18 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
               _ArtistResultsShelf(
                 artists: _remoteArtists.take(5).toList(),
                 onTap: _openArtist,
+              ),
+            if (_remoteAlbums.isNotEmpty)
+              _AlbumResultsShelf(
+                albums: _remoteAlbums.take(6).toList(),
+                onTap: (a) {
+                  FocusManager.instance.primaryFocus?.unfocus();
+                  openAlbumTrackListSheet(
+                    context,
+                    a,
+                    allTracks: ref.read(tracksProvider),
+                  );
+                },
               ),
             SectionHeader(
               eyebrow: _isSearchingRemote ? 'Mencari di server...' : null,
@@ -239,8 +314,6 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
             if (history.isNotEmpty)
               _SearchHistorySection(
                 history: history,
-                page: _historyPage,
-                onPageChanged: (p) => setState(() => _historyPage = p),
                 onSelect: (q) {
                   ref.read(searchHistoryProvider.notifier).add(q);
                   _setQuery(q);
@@ -255,6 +328,7 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
                 index: i + 1,
                 onTap: () => _setQuery(MockData.genres[i].name),
               ),
+            if (albums.isNotEmpty) ...[
             const SectionHeader(title: 'Rilis Terbaru'),
             SizedBox(
               height: 140 + 64,
@@ -311,6 +385,8 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
                 },
               ),
             ),
+            ],
+            if (artists.isNotEmpty) ...[
             const SectionHeader(title: 'Artis Pilihan'),
             SizedBox(
               height: 96 + 52,
@@ -361,6 +437,7 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
                 },
               ),
             ),
+            ],
           ],
         ],
       ),
@@ -428,31 +505,92 @@ class _ArtistResultsShelf extends StatelessWidget {
   }
 }
 
+/// Album yang cocok dengan kata kunci, ditampilkan di atas hasil lagu.
+class _AlbumResultsShelf extends StatelessWidget {
+  const _AlbumResultsShelf({required this.albums, required this.onTap});
+
+  final List<Album> albums;
+  final ValueChanged<Album> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    const double size = 112;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SectionHeader(title: 'Album'),
+        SizedBox(
+          height: size + 54,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: AppSpacing.pageInsets,
+            itemCount: albums.length,
+            separatorBuilder: (_, _) => const SizedBox(width: AppSpacing.md),
+            itemBuilder: (_, i) {
+              final a = albums[i];
+              return Semantics(
+                button: true,
+                label: 'Album ${a.title}, ${a.artist}',
+                child: GestureDetector(
+                  onTap: () => onTap(a),
+                  child: SizedBox(
+                    width: size,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        ArtworkTile(
+                          label: a.title,
+                          url: a.artworkUrl,
+                          size: size,
+                          radius: 8,
+                        ),
+                        const SizedBox(height: AppSpacing.sm),
+                        Text(
+                          a.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.headingMedium
+                              .copyWith(fontSize: 13),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          a.artist,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.bodyMedium.copyWith(fontSize: 11.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// Riwayat pencarian: 5 item per halaman dengan tombol sebelumnya/berikutnya.
 class _SearchHistorySection extends StatelessWidget {
   const _SearchHistorySection({
     required this.history,
-    required this.page,
-    required this.onPageChanged,
     required this.onSelect,
     required this.onRemove,
     required this.onClear,
   });
 
-  static const int pageSize = 5;
+  static const int maxItems = 5;
 
   final List<String> history;
-  final int page;
-  final ValueChanged<int> onPageChanged;
   final ValueChanged<String> onSelect;
   final ValueChanged<String> onRemove;
   final VoidCallback onClear;
 
   @override
   Widget build(BuildContext context) {
-    final pages = (history.length / pageSize).ceil();
-    final p = page.clamp(0, pages - 1);
-    final shown = history.skip(p * pageSize).take(pageSize).toList();
+    final shown = history.take(maxItems).toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -498,23 +636,6 @@ class _SearchHistorySection extends StatelessWidget {
                 ),
               ),
             ),
-          ),
-        if (pages > 1)
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              IconButton(
-                tooltip: 'Sebelumnya',
-                onPressed: p > 0 ? () => onPageChanged(p - 1) : null,
-                icon: const Icon(Icons.chevron_left),
-              ),
-              Text('${p + 1} / $pages', style: AppTypography.meta),
-              IconButton(
-                tooltip: 'Berikutnya',
-                onPressed: p < pages - 1 ? () => onPageChanged(p + 1) : null,
-                icon: const Icon(Icons.chevron_right),
-              ),
-            ],
           ),
       ],
     );

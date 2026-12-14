@@ -30,6 +30,9 @@ class CoverMenuStage extends ConsumerStatefulWidget {
     required this.isFavorite,
     required this.timerActive,
     required this.onAction,
+    this.isDownloaded = false,
+    this.isDownloading = false,
+    this.downloadProgress,
   });
 
   final Track track;
@@ -37,6 +40,9 @@ class CoverMenuStage extends ConsumerStatefulWidget {
   final double height;
   final bool isFavorite;
   final bool timerActive;
+  final bool isDownloaded;
+  final bool isDownloading;
+  final double? downloadProgress;
 
   /// Existing action handler; used for actions that are not menus.
   final ValueChanged<RingAction> onAction;
@@ -87,6 +93,7 @@ class _CoverMenuStageState extends ConsumerState<CoverMenuStage>
   bool _isMenu(RingAction a) =>
       a == RingAction.equalizer ||
       a == RingAction.timer ||
+      a == RingAction.speed ||
       a == RingAction.playlist ||
       a == RingAction.album ||
       a == RingAction.artist;
@@ -170,6 +177,9 @@ class _CoverMenuStageState extends ConsumerState<CoverMenuStage>
             artRadius: artR,
             isFavorite: widget.isFavorite,
             timerActive: widget.timerActive,
+            isDownloaded: widget.isDownloaded,
+            isDownloading: widget.isDownloading,
+            downloadProgress: widget.downloadProgress,
             onAction: _onRingAction,
           ),
         ),
@@ -325,6 +335,7 @@ class _MenuView extends ConsumerWidget {
   String get _title => switch (action) {
         RingAction.equalizer => 'Equalizer',
         RingAction.timer => 'Sleep timer',
+        RingAction.speed => 'Kecepatan',
         RingAction.playlist => 'Tambah ke playlist',
         RingAction.album => 'Album',
         RingAction.artist => 'Artis',
@@ -398,6 +409,29 @@ class _MenuView extends ConsumerWidget {
           ),
           if (timer.active)
             _MenuItem(label: 'Matikan timer', onTap: notifier.cancel),
+        ];
+
+      case RingAction.speed:
+        final handler = ref.read(audioHandlerProvider);
+        return [
+          StreamBuilder<double>(
+            stream: handler.player.speedStream,
+            initialData: handler.player.speed,
+            builder: (context, snap) {
+              final current = snap.data ?? 1.0;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final s in const [0.75, 1.0, 1.25, 1.5])
+                    _MenuItem(
+                      label: s == 1.0 ? 'Normal' : '${s}x',
+                      selected: (current - s).abs() < 0.01,
+                      onTap: () => handler.setSpeed(s),
+                    ),
+                ],
+              );
+            },
+          ),
         ];
 
       case RingAction.playlist:

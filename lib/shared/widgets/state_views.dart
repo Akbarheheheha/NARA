@@ -173,3 +173,60 @@ class _LoadingBlocksState extends State<LoadingBlocks>
     );
   }
 }
+
+/// Banner tipis di atas halaman ketika koneksi internet terputus di tengah sesi.
+class OfflineNoticeBar extends StatelessWidget {
+  const OfflineNoticeBar({super.key, this.onRetry});
+
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(
+        AppSpacing.pageMargin,
+        AppSpacing.sm,
+        AppSpacing.pageMargin,
+        AppSpacing.sm,
+      ),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: 10,
+      ),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.artwork),
+        border: Border.all(color: AppColors.hairline),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.wifi_off_rounded,
+            size: 18,
+            color: AppColors.secondary,
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: Text(
+              'Tidak ada koneksi internet',
+              style: AppTypography.bodyMedium.copyWith(color: AppColors.ivory),
+            ),
+          ),
+          if (onRetry != null)
+            TextButton(
+              onPressed: onRetry,
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text(
+                'Coba lagi',
+                style: AppTypography.metaStrong.copyWith(color: AppColors.ivory),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

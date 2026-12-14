@@ -9,11 +9,12 @@ import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_typography.dart';
 import '../../data/curation/made_for_you_curator.dart';
 import '../../data/curation/session_curator.dart';
-import '../../data/mock/mock_data.dart';
 import '../../data/models/models.dart';
 import '../../data/recommendation/recommendation_provider.dart';
 import '../../shared/widgets/artwork_tile.dart';
+import '../../shared/widgets/offline_state_view.dart';
 import '../../shared/widgets/section_header.dart';
+import '../../shared/widgets/state_views.dart';
 import '../../shared/widgets/track_list_sheet.dart';
 import '../player/now_playing_screen.dart';
 import 'nara_pull_refresh.dart';
@@ -152,30 +153,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (_revealStarted) return;
     _revealStarted = true;
 
+    // Start loading primary Terpopuler charts immediately without waiting 550ms
+    // for the reveal animation, queuing charts ahead of background sessions.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(indonesiaChartProvider.notifier).load();
+      ref.read(backendTracksProvider.notifier).loadCatalog();
+      ref.read(newReleasesProvider.notifier).load();
+      ref.read(importedTracksProvider.notifier).scanDeviceMusic();
+      _loadSessions();
+    });
+
     if (SplashSession.homeRevealCompleted ||
         MediaQuery.disableAnimationsOf(context)) {
       _revealController.value = 1.0;
       SplashSession.homeRevealCompleted = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          _loadSessions();
-          ref.read(importedTracksProvider.notifier).scanDeviceMusic();
-          ref.read(backendTracksProvider.notifier).loadCatalog();
-          ref.read(newReleasesProvider.notifier).load();
-          ref.read(indonesiaChartProvider.notifier).load();
-        }
-      });
     } else {
       SplashSession.homeRevealCompleted = true;
-      _revealController.forward().whenComplete(() {
-        if (mounted) {
-          _loadSessions();
-          ref.read(importedTracksProvider.notifier).scanDeviceMusic();
-          ref.read(backendTracksProvider.notifier).loadCatalog();
-          ref.read(newReleasesProvider.notifier).load();
-          ref.read(indonesiaChartProvider.notifier).load();
-        }
-      });
+      _revealController.forward();
     }
   }
 
@@ -206,6 +201,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     ]);
   }
 
+  /// Tombol "Coba kembali": periksa koneksi dulu; jika sudah online, muat
+  /// ulang data asli dari API. Jika masih offline, Offline State dipertahankan.
+  Future<void> _retryOnline() async {
+    final offline = await ref.read(offlineProvider.notifier).recheck();
+    if (offline || !mounted) return;
+    await _refresh();
+  }
+
   @override
   void dispose() {
     _revealController.dispose();
@@ -222,11 +225,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final popularTracks = _popularIndonesia ? indonesiaTop : globalTop;
     final backendTracks = ref.watch(backendTracksProvider);
     final isCatalogLoading = ref.watch(backendCatalogLoadingProvider);
-    final showSkeleton = isCatalogLoading && backendTracks.isEmpty;
+    final isIndoLoading = ref.watch(indonesiaChartLoadingProvider);
+    final isPopularLoading = _popularIndonesia ? isIndoLoading : isCatalogLoading;
+    final showSkeleton =
+        (isCatalogLoading && backendTracks.isEmpty) &&
+        (isIndoLoading && indonesiaTop.isEmpty);
     final player = ref.read(playerProvider.notifier);
     final currentTrack = ref.watch(playerProvider).current;
     final favs = ref.watch(favoritesProvider);
     final recentHistory = ref.watch(recentlyPlayedProvider);
+    final isOffline = ref.watch(offlineProvider);
+    final showOffline = isOffline &&
+        indonesiaTop.isEmpty &&
+        globalTop.isEmpty &&
+        albums.isEmpty;
 
     List<Track> tracksForPlaylist(Playlist p, int playlistIdx) {
       if (tracks.isEmpty) return const [];
@@ -235,13 +247,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         for (final id in p.trackIds)
           if (byIdMap[id] != null) byIdMap[id]!,
       ];
-      if (direct.isNotEmpty) return direct;
-      // When live backend/local tracks are loaded, slice distinct tracks for each curated playlist
-      final slice = <Track>[
-        for (var i = 0; i < tracks.length; i++)
-          if ((i + playlistIdx) % 3 == 0) tracks[i],
-      ];
-      return (slice.isEmpty ? tracks : slice).take(6).toList();
+      return direct;
     }
 
     void openPlaylist(Playlist p, int playlistIdx) {
@@ -303,9 +309,29 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final madeForYouById = {
       for (final m in madeForYouState.mixes) m.id: m,
     };
-    final madeForYou = madeForYouState.mixes.isNotEmpty
-        ? [for (final m in madeForYouState.mixes) m.toPlaylist()]
-        : MockData.playlists.skip(1).toList();
+    final madeForYou = [
+      for (final m in madeForYouState.mixes) m.toPlaylist(),
+    ];
+
+    if (showOffline) {
+      // Offline: satu halaman penuh, bukan satu section. Header tetap ada.
+      return SafeArea(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _HomeHeader(
+              greeting: greetingFor(DateTime.now()),
+              onProfileTap: () => context.go('/profile'),
+              headerFade: _headerFade,
+              headerSlide: _headerSlide,
+              greetingFade: _greetingFade,
+            ),
+            Expanded(child: OfflineStateView(onRetry: _retryOnline)),
+          ],
+        ),
+      );
+    }
 
     return SafeArea(
       bottom: false,
@@ -324,6 +350,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               headerSlide: _headerSlide,
               greetingFade: _greetingFade,
             ),
+            if (isOffline) OfflineNoticeBar(onRetry: _retryOnline),
 
             if (showSkeleton)
               const _HomeSkeleton()
@@ -410,6 +437,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   child: _PopularChartSection(
                     isIndonesia: _popularIndonesia,
                     tracks: popularTracks,
+                    isLoading: isPopularLoading && popularTracks.isEmpty,
                     activeTrackId: currentTrack?.id,
                     onSelectRegion: (isIndo) =>
                         setState(() => _popularIndonesia = isIndo),
@@ -457,10 +485,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                             );
                             return;
                           }
-                          openPlaylist(
-                            p,
-                            MockData.playlists.indexOf(p).clamp(0, 10),
-                          );
+                          openPlaylist(p, 0);
                         },
                       ),
                     ],
@@ -491,6 +516,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                           ],
                         ),
                       ),
+                      if (albums.isNotEmpty)
                       SectionHeader(
                         title: 'Rilis Terbaru',
                         actionLabel: 'Selengkapnya',
@@ -1228,6 +1254,7 @@ class _PopularChartSection extends StatelessWidget {
   const _PopularChartSection({
     required this.isIndonesia,
     required this.tracks,
+    required this.isLoading,
     required this.activeTrackId,
     required this.onSelectRegion,
     required this.onPlayAt,
@@ -1236,6 +1263,7 @@ class _PopularChartSection extends StatelessWidget {
 
   final bool isIndonesia;
   final List<Track> tracks;
+  final bool isLoading;
   final String? activeTrackId;
   final ValueChanged<bool> onSelectRegion;
   final ValueChanged<int> onPlayAt;
@@ -1275,21 +1303,24 @@ class _PopularChartSection extends StatelessWidget {
             ],
           ),
         ),
-        Padding(
-          padding: AppSpacing.pageInsets,
-          child: Column(
-            children: [
-              for (var i = 0; i < topFive.length; i++)
-                _PopularRankRow(
-                  rank: i + 1,
-                  track: topFive[i],
-                  isActive: activeTrackId == topFive[i].id,
-                  showDivider: i != topFive.length - 1,
-                  onTap: () => onPlayAt(i),
-                ),
-            ],
+        if (isLoading)
+          const LoadingBlocks(rows: 5)
+        else
+          Padding(
+            padding: AppSpacing.pageInsets,
+            child: Column(
+              children: [
+                for (var i = 0; i < topFive.length; i++)
+                  _PopularRankRow(
+                    rank: i + 1,
+                    track: topFive[i],
+                    isActive: activeTrackId == topFive[i].id,
+                    showDivider: i != topFive.length - 1,
+                    onTap: () => onPlayAt(i),
+                  ),
+              ],
+            ),
           ),
-        ),
       ],
     );
   }

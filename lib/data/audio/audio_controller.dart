@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
@@ -29,6 +30,14 @@ class AudioController extends BaseAudioHandler with SeekHandler {
                   track.id,
                   title: track.title,
                   artist: track.artist,
+                )),
+       _refreshStreamUrl = resolveStreamUrl != null
+            ? null
+            : ((track) => NaraApiClient.resolvePlayableAudioUrl(
+                  track.id,
+                  title: track.title,
+                  artist: track.artist,
+                  forceRefresh: true,
                 )) {
     _player = player ?? AudioPlayer(audioPipeline: equalizer.pipeline);
     _init();
@@ -36,6 +45,7 @@ class AudioController extends BaseAudioHandler with SeekHandler {
 
   final List<TrackAudioSource> _sources;
   final Future<String?> Function(Track track) _resolveStreamUrl;
+  final Future<String?> Function(Track track)? _refreshStreamUrl;
   final bool _initAudioSession;
 
   /// Equalizer (Android only); dipasang ke pipeline player yang sama.
@@ -240,8 +250,13 @@ class AudioController extends BaseAudioHandler with SeekHandler {
     if (token != _playToken) return;
 
     var resolvedTrack = track;
-    if (track.source == TrackSource.streaming &&
-        (track.filePath == null || track.filePath!.isEmpty)) {
+    final hasValidLocalCopy = track.filePath != null &&
+        track.filePath!.isNotEmpty &&
+        (track.filePath!.startsWith('http') ||
+            track.filePath!.startsWith('data:') ||
+            track.filePath!.startsWith('blob:') ||
+            File(track.filePath!).existsSync());
+    if (track.source == TrackSource.streaming && !hasValidLocalCopy) {
       final playableUrl = await _resolveStreamUrl(track);
       if (token != _playToken) return;
       if (playableUrl == null) {
@@ -255,7 +270,7 @@ class AudioController extends BaseAudioHandler with SeekHandler {
         _changes.add(null);
         return;
       }
-      resolvedTrack = track.copyWith(streamUrl: playableUrl);
+      resolvedTrack = track.copyWith(streamUrl: playableUrl, filePath: null);
     }
 
     final audio = _sourceFor(resolvedTrack)?.build(resolvedTrack);
@@ -286,6 +301,39 @@ class AudioController extends BaseAudioHandler with SeekHandler {
         unawaited(_player.play());
         _prefetchNext();
       } catch (_) {
+        if (token != _playToken) return;
+        // If a cached YouTube stream URL expired/403'd, force-refresh once before failing.
+        final refreshFn = _refreshStreamUrl;
+        if (refreshFn != null &&
+            track.source == TrackSource.streaming &&
+            !hasValidLocalCopy) {
+          NaraApiClient.invalidateStreamCache(track.id);
+          final refreshedUrl = await refreshFn(track);
+          if (token != _playToken) return;
+          if (refreshedUrl != null) {
+            final retriedTrack = track.copyWith(
+              streamUrl: refreshedUrl,
+              filePath: null,
+            );
+            final retriedAudio = _sourceFor(retriedTrack)?.build(retriedTrack);
+            if (retriedAudio != null) {
+              try {
+                await _player.setAudioSource(retriedAudio);
+                if (token != _playToken) {
+                  await _player.stop();
+                  return;
+                }
+                _preparing = false;
+                _error = null;
+                if (_initAudioSession) unawaited(equalizer.reapply());
+                _changes.add(null);
+                unawaited(_player.play());
+                _prefetchNext();
+                return;
+              } catch (_) {}
+            }
+          }
+        }
         if (token != _playToken) return;
         await _player.stop();
         _preparing = false;
@@ -459,6 +507,11 @@ class AudioController extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> seek(Duration position) => _player.seek(position);
+
+  /// Kecepatan putar (0.75x - 1.5x). Tidak disimpan: kembali ke 1.0x saat app
+  /// dibuka ulang.
+  @override
+  Future<void> setSpeed(double speed) => _player.setSpeed(speed);
 
   @override
   Future<void> skipToPrevious() async {

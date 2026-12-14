@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
@@ -11,6 +12,8 @@ import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_typography.dart';
 import '../../shared/widgets/mini_player.dart';
 import '../player/now_playing_screen.dart';
+import '../widget/widget_bridge.dart';
+import '../widget/widget_dispatcher.dart';
 
 /// Sliding indicator timing: ~360ms with a gentle overshoot (subtle spring).
 const Duration _kIndicatorDuration = Duration(milliseconds: 360);
@@ -67,6 +70,20 @@ class _ShellScaffoldState extends ConsumerState<ShellScaffold>
     if (SplashSession.navRevealCompleted) {
       _navController.value = 1.0;
     }
+
+    // NARA Quick Actions widget: jalankan aksi tertahan (cold start) dan
+    // dengarkan tap widget saat app sudah hidup.
+    WidgetBridge.listenForPending(_drainWidgetAction);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _drainWidgetAction());
+  }
+
+  void _drainWidgetAction() {
+    if (!mounted) return;
+    WidgetActionDispatcher.drainPending(
+      context: context,
+      ref: ref,
+      shell: widget.navigationShell,
+    );
   }
 
   @override
@@ -93,6 +110,7 @@ class _ShellScaffoldState extends ConsumerState<ShellScaffold>
   @override
   Widget build(BuildContext context) {
     ref.watch(themeModeProvider);
+    final bgState = ref.watch(appBackgroundProvider);
     final bottomInset = MediaQuery.of(context).padding.bottom;
     final navigationShell = widget.navigationShell;
 
@@ -101,7 +119,24 @@ class _ShellScaffoldState extends ConsumerState<ShellScaffold>
       onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
       child: Scaffold(
         extendBody: true,
-        body: navigationShell,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (bgState.hasCustomBackground) ...[
+              Image.file(
+                File(bgState.imagePath!),
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              ),
+              ColoredBox(
+                color: AppColors.obsidian.withValues(
+                  alpha: bgState.overlayOpacity,
+                ),
+              ),
+            ],
+            navigationShell,
+          ],
+        ),
         bottomNavigationBar: FadeTransition(
           opacity: _navFade,
           child: SlideTransition(

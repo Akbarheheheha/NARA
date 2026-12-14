@@ -8,12 +8,12 @@ import '../../../core/theme/app_typography.dart';
 import '../../../data/audio/audio_controller.dart';
 import '../../../shared/widgets/track_row.dart';
 
-/// Progress tipis + shuffle, previous, play/pause, next, queue.
+/// Progress tipis + shuffle, previous, play/pause, next, repeat.
 /// Semua terhubung ke [playerProvider] (AudioController yang sama).
 class PlaybackControls extends ConsumerStatefulWidget {
-  const PlaybackControls({super.key, required this.onOpenQueue});
+  const PlaybackControls({super.key, this.onOpenQueue});
 
-  final VoidCallback onOpenQueue;
+  final VoidCallback? onOpenQueue;
 
   @override
   ConsumerState<PlaybackControls> createState() => _PlaybackControlsState();
@@ -113,13 +113,6 @@ class _PlaybackControlsState extends ConsumerState<PlaybackControls> {
               color: s.repeat == NaraRepeat.off ? AppColors.muted : AppColors.ivory,
               onTap: notifier.cycleRepeat,
             ),
-            _IconBtn(
-              icon: Icons.queue_music_rounded,
-              tooltip: 'Antrean putar',
-              size: 22,
-              color: AppColors.ivory,
-              onTap: widget.onOpenQueue,
-            ),
           ],
         ),
       ],
@@ -147,7 +140,7 @@ class _IconBtn extends StatelessWidget {
     return IconButton(
       onPressed: onTap,
       tooltip: tooltip,
-      constraints: const BoxConstraints(minWidth: 42, minHeight: 48),
+      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
       icon: AnimatedSwitcher(
         duration: AppMotion.micro,
         child: Icon(icon, key: ValueKey<Color>(color), size: size, color: color),

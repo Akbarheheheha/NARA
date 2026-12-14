@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nara_widget_name">NARA Quick Actions</string>
+    <string name="nara_widget_description">Akses cepat ke fungsi NARA dari layar utama.</string>
+    <string name="nara_action_recognize">Kenali Lagu</string>
+    <string name="nara_action_shuffle_fav">Shuffle Favorit</string>
+    <string name="nara_action_resume">Lanjutkan</string>
+    <string name="nara_action_library">Koleksi</string>
+    <string name="nara_action_mix">NARA Mix</string>
+    <string name="nara_action_recent">Baru Diputar</string>
+    <string name="nara_np_prev">Lagu sebelumnya</string>
+    <string name="nara_np_play_pause">Putar atau jeda</string>
+    <string name="nara_np_next">Lagu berikutnya</string>
+    <string name="nara_np_empty">Belum ada lagu yang diputar</string>
+    <string name="nara_page_music">Halaman musik</string>
+    <string name="nara_page_actions">Halaman aksi cepat</string>
+</resources>

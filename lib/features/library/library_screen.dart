@@ -84,7 +84,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             t.copyWith(isFavorite: favs.contains(t.id)),
         ];
       case LibraryTab.downloads:
-        return tracks.where((t) => t.isDownloaded).toList();
+        return ref.watch(downloadedTracksProvider);
       case LibraryTab.favorites:
         return favoriteTracks;
       default:
@@ -138,23 +138,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     _isScanning ? 'MEMINDAI...' : 'PINDAI MUSIK',
                     style:
                         AppTypography.metaStrong.copyWith(color: AppColors.ivory),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.xs),
-                IconButton(
-                  tooltip: 'Pilih file manual',
-                  onPressed: () async {
-                    final added = await ref
-                        .read(importedTracksProvider.notifier)
-                        .pickAndImport();
-                    if (added != null) {
-                      player.play(added);
-                    }
-                  },
-                  icon: Icon(
-                    Icons.folder_open_outlined,
-                    size: 20,
-                    color: AppColors.secondary,
                   ),
                 ),
               ],
@@ -226,11 +209,61 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           player.playCustomQueue(list, i);
           showNowPlayingSheet(context);
         },
+        onLongPress: _tab == LibraryTab.downloads
+            ? () => _showDownloadOptions(list[i])
+            : null,
         onFavorite: () => ref
             .read(favoritesProvider.notifier)
             .toggle(list[i].id, track: list[i]),
       ),
     );
+  }
+
+  Future<void> _showDownloadOptions(Track track) async {
+    final confirmed = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: AppColors.elevated,
+      shape: const RoundedRectangleBorder(),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.pageMargin,
+                  vertical: AppSpacing.xs,
+                ),
+                child: Text(
+                  '${track.title}  ·  ${track.artist}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.meta,
+                ),
+              ),
+              ListTile(
+                leading: Icon(Icons.delete_outline_rounded, color: AppColors.ivory),
+                title: Text('Hapus unduhan', style: AppTypography.bodyLarge),
+                subtitle: Text(
+                  'Hapus file offline lagu ini dari perangkat',
+                  style: AppTypography.bodyMedium,
+                ),
+                onTap: () => Navigator.of(ctx).pop(true),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await ref.read(downloadsProvider.notifier).remove(track.id);
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text('Unduhan "${track.title}" dihapus.')),
+      );
+    }
   }
 
   Widget _playlists(List<Track> tracks, PlayerNotifier player) {

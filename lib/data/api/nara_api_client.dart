@@ -12,6 +12,31 @@ class LyricLine {
   final String text;
 }
 
+/// Result from `POST /v1/tracks/recognize`.
+class RecognizeResult {
+  const RecognizeResult({
+    required this.matched,
+    this.title,
+    this.artist,
+    this.score = 0,
+    this.queryHashes = 0,
+    this.offsetSec,
+    this.elapsedSec = 0,
+    this.track,
+    this.message,
+  });
+
+  final bool matched;
+  final String? title;
+  final String? artist;
+  final int score;
+  final int queryHashes;
+  final double? offsetSec;
+  final double elapsedSec;
+  final Track? track;
+  final String? message;
+}
+
 /// Lyrics response from `GET /v1/tracks/{track_id}/lyrics`.
 class LyricsData {
   const LyricsData({
@@ -32,10 +57,11 @@ class LyricsData {
   bool get hasPlain => plainLyrics != null && plainLyrics!.trim().isNotEmpty;
 }
 
-/// Client for the NARA music backend (`http://10.123.3.23:8000`).
+/// Client for the NARA music backend (`http://10.123.3.209:8000`).
 abstract final class NaraApiClient {
-  static const String baseUrl = 'http://10.123.3.23:8000';
+  static const String baseUrl = 'http://10.123.3.209:8000';
   static const Duration _timeout = Duration(seconds: 8);
+  static const Duration _chartTimeout = Duration(seconds: 18);
   static const Duration _streamCacheTtl = Duration(minutes: 15);
 
   static final Map<String, ({String url, DateTime expiresAt})> _streamCache =
@@ -50,17 +76,20 @@ abstract final class NaraApiClient {
   static String audioStreamUrl(String trackId) =>
       '$baseUrl/v1/tracks/$trackId/audio';
 
-  static Future<Map<String, dynamic>?> _getJson(String path) async {
-    final client = HttpClient()..connectionTimeout = _timeout;
+  static Future<Map<String, dynamic>?> _getJson(
+    String path, {
+    Duration timeout = _timeout,
+  }) async {
+    final client = HttpClient()..connectionTimeout = timeout;
     try {
       final uri = Uri.parse('$baseUrl$path');
-      final req = await client.getUrl(uri).timeout(_timeout);
+      final req = await client.getUrl(uri).timeout(timeout);
       req.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      final res = await req.close().timeout(_timeout);
+      final res = await req.close().timeout(timeout);
       if (res.statusCode < 200 || res.statusCode >= 300) {
         return null;
       }
-      final body = await res.transform(utf8.decoder).join().timeout(_timeout);
+      final body = await res.transform(utf8.decoder).join().timeout(timeout);
       final decoded = jsonDecode(body);
       if (decoded is Map<String, dynamic>) return decoded;
       return null;
@@ -98,32 +127,42 @@ abstract final class NaraApiClient {
     return tracks;
   }
 
-  /// Fetches initial Global chart catalog from `/v1/charts/tracks?country=ZZ`,
-  /// falling back to curated Indonesian search queries if unavailable.
+  /// Fetches initial Global chart catalog from `/v1/charts/tracks?country=ZZ`
+  /// without falling back to unrelated search results.
   static Future<List<Track>> fetchInitialCatalog() async {
-    final charts = await _getJson('/v1/charts/tracks?country=ZZ');
+    var charts = await _getJson(
+      '/v1/charts/tracks?country=ZZ',
+      timeout: _chartTimeout,
+    );
+    charts ??= await Future<Map<String, dynamic>?>.delayed(
+      const Duration(milliseconds: 400),
+      () => _getJson('/v1/charts/tracks?country=ZZ', timeout: _chartTimeout),
+    );
     if (charts != null && charts['items'] is List) {
+      final seen = <String>{};
       final list = <Track>[];
       for (final item in charts['items'] as List) {
         if (item is Map<String, dynamic>) {
           final t = _trackFromJson(item);
-          if (t != null) list.add(t);
+          if (t != null && seen.add(t.id)) list.add(t);
         }
       }
       if (list.isNotEmpty) return list;
     }
-
-    // Fallback to live search catalog with clean music queries
-    final primary = await searchTracks('tulus');
-    if (primary.isNotEmpty) return primary;
-    return searchTracks('pop indonesia');
+    return const [];
   }
 
   /// Fetches current Indonesia Top 25 tracks from NARA backend YouTube Music
-  /// charts (`/v1/charts/tracks?country=ID`), falling back to iTunes RSS and
-  /// backend search if unavailable.
+  /// charts (`/v1/charts/tracks?country=ID`) without locking in fallback dummy data.
   static Future<List<Track>> fetchIndonesiaTopTracks() async {
-    final charts = await _getJson('/v1/charts/tracks?country=ID');
+    var charts = await _getJson(
+      '/v1/charts/tracks?country=ID',
+      timeout: _chartTimeout,
+    );
+    charts ??= await Future<Map<String, dynamic>?>.delayed(
+      const Duration(milliseconds: 400),
+      () => _getJson('/v1/charts/tracks?country=ID', timeout: _chartTimeout),
+    );
     if (charts != null && charts['items'] is List) {
       final seen = <String>{};
       final list = <Track>[];
@@ -137,47 +176,7 @@ abstract final class NaraApiClient {
       }
       if (list.isNotEmpty) return list;
     }
-
-    final itunes = await _getExternalJson(
-      'https://itunes.apple.com/id/rss/topsongs/limit=25/json',
-    );
-    final parsed = parseItunesTopSongs(itunes);
-    if (parsed.isNotEmpty) return parsed;
-
-    final encoded = Uri.encodeQueryComponent('lagu indonesia terpopuler');
-    final data = await _getJson('/v1/search?q=$encoded&filter=songs&limit=25');
-    final rawTracks = data?['tracks'];
-    if (rawTracks is! List) return const [];
-
-    final seen = <String>{};
-    final tracks = <Track>[];
-    for (final item in rawTracks) {
-      if (item is Map<String, dynamic>) {
-        final track = _trackFromJson(item);
-        if (track != null && seen.add(track.id)) {
-          tracks.add(track);
-        }
-      }
-    }
-    return tracks;
-  }
-
-  static Future<Map<String, dynamic>?> _getExternalJson(String url) async {
-    final client = HttpClient()..connectionTimeout = _timeout;
-    try {
-      final req = await client.getUrl(Uri.parse(url)).timeout(_timeout);
-      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      final res = await req.close().timeout(_timeout);
-      if (res.statusCode < 200 || res.statusCode >= 300) return null;
-      final body = await res.transform(utf8.decoder).join().timeout(_timeout);
-      final decoded = jsonDecode(body);
-      if (decoded is Map<String, dynamic>) return decoded;
-      return null;
-    } catch (_) {
-      return null;
-    } finally {
-      client.close();
-    }
+    return const [];
   }
 
   /// Parses `https://itunes.apple.com/id/rss/topsongs/limit=25/json` entries.
@@ -265,6 +264,15 @@ abstract final class NaraApiClient {
     final encoded = Uri.encodeQueryComponent(q);
     final data = await _getJson('/v1/search?q=$encoded&filter=artists&limit=12');
     return parseArtistsResponse(data, listKey: 'artists');
+  }
+
+  /// Searches albums from `GET /v1/search?q=...&filter=albums`.
+  static Future<List<Album>> searchAlbums(String query) async {
+    final q = query.trim();
+    if (q.isEmpty) return const [];
+    final encoded = Uri.encodeQueryComponent(q);
+    final data = await _getJson('/v1/search?q=$encoded&filter=albums&limit=12');
+    return parseAlbumsResponse(data, listKey: 'albums');
   }
 
   /// Parses an artist list from a decoded backend JSON payload.
@@ -392,21 +400,27 @@ abstract final class NaraApiClient {
     String trackId, {
     String? title,
     String? artist,
+    bool forceRefresh = false,
   }) async {
     if (trackId.isEmpty) return null;
 
-    final cached = _streamCache[trackId];
-    if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
-      return cached.url;
-    }
+    if (forceRefresh) {
+      _streamCache.remove(trackId);
+    } else {
+      final cached = _streamCache[trackId];
+      if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
+        return cached.url;
+      }
 
-    final existing = _inFlightStreams[trackId];
-    if (existing != null) return existing;
+      final existing = _inFlightStreams[trackId];
+      if (existing != null) return existing;
+    }
 
     final future = _resolvePlayableAudioUrlUncached(
       trackId,
       title: title,
       artist: artist,
+      forceRefresh: forceRefresh,
     );
     _inFlightStreams[trackId] = future;
     try {
@@ -427,9 +441,13 @@ abstract final class NaraApiClient {
     String trackId, {
     String? title,
     String? artist,
+    bool forceRefresh = false,
   }) async {
     Future<String?> fetchStream(String id) async {
-      final data = await _getJson('/v1/tracks/${Uri.encodeComponent(id)}/stream');
+      final suffix = forceRefresh ? '?refresh=true' : '';
+      final data = await _getJson(
+        '/v1/tracks/${Uri.encodeComponent(id)}/stream$suffix',
+      );
       if (data == null) return null;
       final proxy = data['proxy_url']?.toString();
       if (proxy != null && proxy.isNotEmpty) return proxy;
@@ -459,29 +477,50 @@ abstract final class NaraApiClient {
   }
 
   /// Fetches synced / plain lyrics from `GET /v1/tracks/{track_id}/lyrics`.
-  static Future<LyricsData?> fetchLyrics(String trackId) async {
+  ///
+  /// [title]/[artist]/[duration] dikirim ke backend (`title`, `artist`,
+  /// `duration_sec`) supaya pencocokan lirik dilakukan di sisi server.
+  static Future<LyricsData?> fetchLyrics(
+    String trackId, {
+    String? title,
+    String? artist,
+    Duration? duration,
+  }) async {
     if (trackId.isEmpty) return null;
-    final data = await _getJson('/v1/tracks/${Uri.encodeComponent(trackId)}/lyrics');
+
+    final query = <String, String>{};
+    final t = title?.trim() ?? '';
+    final a = artist?.trim() ?? '';
+    if (t.isNotEmpty) query['title'] = t;
+    if (a.isNotEmpty) query['artist'] = a;
+    final sec = duration?.inSeconds ?? 0;
+    if (sec > 0) query['duration_sec'] = '$sec';
+    final qs = query.isEmpty ? '' : '?${Uri(queryParameters: query).query}';
+
+    final data = await _getJson(
+      '/v1/tracks/${Uri.encodeComponent(trackId)}/lyrics$qs',
+    );
     if (data == null) return null;
 
     final syncedRaw = data['synced_lyrics']?.toString();
     final plainRaw = data['plain_lyrics']?.toString();
-    final instrumental = data['instrumental'] == true;
-    final source = data['source']?.toString() ?? 'lrclib';
-
     return LyricsData(
       trackId: trackId,
       syncedLines: syncedRaw == null ? const [] : parseLrc(syncedRaw),
       plainLyrics: plainRaw,
-      instrumental: instrumental,
-      source: source,
+      instrumental: data['instrumental'] == true,
+      source: data['source']?.toString() ?? 'lrclib',
     );
   }
 
-  static final RegExp _lrcLineRegex =
-      RegExp(r'^\[(\d{2}):(\d{2})(?:\.(\d{2,3}))?\]\s*(.*)$');
   static final RegExp _lrcOffsetRegex =
       RegExp(r'^\[offset:\s*([+-]?\d+)\s*\]$', caseSensitive: false);
+  // Timestamp di awal baris; boleh lebih dari satu: [00:12.00][01:30.00]teks
+  static final RegExp _lrcLeadingTimeRegex =
+      RegExp(r'^\s*\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]');
+  // Tag per-kata (enhanced LRC): <00:12.30>
+  static final RegExp _lrcWordTagRegex =
+      RegExp(r'<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>');
 
   /// Parses LRC formatted synced lyrics, applying any `[offset:+/-ms]` tag.
   static List<LyricLine> parseLrc(String raw) {
@@ -495,36 +534,50 @@ abstract final class NaraApiClient {
         offsetMs = int.tryParse(offsetMatch.group(1) ?? '0') ?? 0;
         continue;
       }
-      final m = _lrcLineRegex.firstMatch(line);
-      if (m == null) continue;
-      final min = int.tryParse(m.group(1) ?? '0') ?? 0;
-      final sec = int.tryParse(m.group(2) ?? '0') ?? 0;
-      final fracStr = m.group(3) ?? '0';
-      final ms = fracStr.length == 2
-          ? (int.tryParse(fracStr) ?? 0) * 10
-          : (int.tryParse(fracStr) ?? 0);
-      final text = (m.group(4) ?? '').trim();
+      final times = <Duration>[];
+      var rest = line;
+      while (true) {
+        final m = _lrcLeadingTimeRegex.firstMatch(rest);
+        if (m == null) break;
+        final min = int.tryParse(m.group(1) ?? '0') ?? 0;
+        final sec = int.tryParse(m.group(2) ?? '0') ?? 0;
+        final fracStr = m.group(3) ?? '';
+        final frac = int.tryParse(fracStr) ?? 0;
+        final ms = switch (fracStr.length) {
+          0 => 0,
+          1 => frac * 100,
+          2 => frac * 10,
+          _ => frac,
+        };
+        times.add(Duration(minutes: min, seconds: sec, milliseconds: ms));
+        rest = rest.substring(m.end);
+      }
+      if (times.isEmpty) continue;
+      final text = rest.replaceAll(_lrcWordTagRegex, '').trim();
       if (text.isEmpty) continue;
-      parsed.add((
-        rawTime: Duration(minutes: min, seconds: sec, milliseconds: ms),
-        text: text,
-      ));
+      for (final t in times) {
+        parsed.add((rawTime: t, text: text));
+      }
     }
-    if (offsetMs == 0) {
-      return [
-        for (final item in parsed)
-          LyricLine(timestamp: item.rawTime, text: item.text),
-      ];
-    }
-    return [
+    final shift = Duration(milliseconds: offsetMs);
+    final lines = [
       for (final item in parsed)
         LyricLine(
-          timestamp: (item.rawTime - Duration(milliseconds: offsetMs)).isNegative
+          timestamp: item.rawTime - shift < Duration.zero
               ? Duration.zero
-              : item.rawTime - Duration(milliseconds: offsetMs),
+              : item.rawTime - shift,
           text: item.text,
         ),
     ];
+    // Urutkan (stabil) supaya highlight tidak loncat kalau sumbernya acak.
+    final indexed = [
+      for (var i = 0; i < lines.length; i++) (i: i, line: lines[i]),
+    ];
+    indexed.sort((a, b) {
+      final c = a.line.timestamp.compareTo(b.line.timestamp);
+      return c != 0 ? c : a.i.compareTo(b.i);
+    });
+    return [for (final e in indexed) e.line];
   }
 
   static Track? _trackFromJson(Map<String, dynamic> json) {
@@ -616,5 +669,69 @@ abstract final class NaraApiClient {
       genre: (genre != null && genre.trim().isNotEmpty) ? genre : 'Artis',
       imageUrl: coverUrl,
     );
+  }
+
+  /// Uploads a recorded WAV file to `POST /v1/tracks/recognize`.
+  static Future<RecognizeResult?> recognizeAudio(File wavFile) async {
+    if (!await wavFile.exists()) return null;
+    final bytes = await wavFile.readAsBytes();
+    if (bytes.isEmpty) return null;
+
+    final boundary = '----naraAudioBoundary${DateTime.now().microsecondsSinceEpoch}';
+    final header = utf8.encode(
+      '--$boundary\r\n'
+      'Content-Disposition: form-data; name="audio"; filename="recording.wav"\r\n'
+      'Content-Type: audio/wav\r\n\r\n',
+    );
+    final footer = utf8.encode('\r\n--$boundary--\r\n');
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final uri = Uri.parse('$baseUrl/v1/tracks/recognize');
+      final req = await client.postUrl(uri).timeout(const Duration(seconds: 20));
+      req.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'multipart/form-data; boundary=$boundary',
+      );
+      req.contentLength = header.length + bytes.length + footer.length;
+      req.add(header);
+      req.add(bytes);
+      req.add(footer);
+
+      final res = await req.close().timeout(const Duration(seconds: 25));
+      final body = await res.transform(utf8.decoder).join().timeout(
+            const Duration(seconds: 10),
+          );
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return RecognizeResult(
+          matched: false,
+          message: 'Server mengembalikan status ${res.statusCode}.',
+        );
+      }
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) return null;
+
+      Track? resolvedTrack;
+      final rawTrack = decoded['track'];
+      if (rawTrack is Map<String, dynamic>) {
+        resolvedTrack = _trackFromJson(rawTrack);
+      }
+
+      return RecognizeResult(
+        matched: decoded['matched'] == true,
+        title: decoded['title']?.toString(),
+        artist: decoded['artist']?.toString(),
+        score: (decoded['score'] as num?)?.toInt() ?? 0,
+        queryHashes: (decoded['query_hashes'] as num?)?.toInt() ?? 0,
+        offsetSec: (decoded['offset_sec'] as num?)?.toDouble(),
+        elapsedSec: (decoded['elapsed_sec'] as num?)?.toDouble() ?? 0,
+        track: resolvedTrack,
+        message: decoded['message']?.toString(),
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      client.close();
+    }
   }
 }
